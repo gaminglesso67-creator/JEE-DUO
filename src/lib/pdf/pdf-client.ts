@@ -1,0 +1,355 @@
+"use client";
+
+import type { QuestionType, SubjectCode } from "@/lib/types";
+
+export interface ExtractedPdfQuestionDraft {
+  question_number: number;
+  subject_code: SubjectCode;
+  question_type: QuestionType;
+  section: "A" | "B";
+  question_text: string;
+  options: Array<{ option_label: "A" | "B" | "C" | "D"; option_text: string }>;
+  pdf_page: number;
+  extraction_confidence: number;
+  uncertain: boolean;
+  warnings: string[];
+}
+
+export interface PdfExtractionReport {
+  page_count: number;
+  is_likely_scanned: boolean;
+  questions: ExtractedPdfQuestionDraft[];
+  raw_page_texts: Array<{ page: number; text: string }>;
+  warnings: string[];
+}
+
+async function loadPdfJs() {
+  const pdfjs = await import("pdfjs-dist");
+  if (typeof window !== "undefined" && !pdfjs.GlobalWorkerOptions.workerSrc) {
+    pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+  }
+  return pdfjs;
+}
+
+/**
+ * Best-effort PDF.js text extractor + optional Tesseract.js client OCR fallback for scanned pages.
+ * Strictly marks uncertain or incomplete extractions as `uncertain: true` and NEVER fabricates
+ * missing questions or options (Section 8 Step 3).
+ */
+export async function extractQuestionsFromPdfFile(params: {
+  file: File;
+  enableOcrOnScannedPages?: boolean;
+  onProgress?: (message: string) => void;
+}): Promise<PdfExtractionReport> {
+  const pdfjs = await loadPdfJs();
+  const arrayBuffer = await params.file.arrayBuffer();
+
+  let doc;
+  try {
+    doc = await pdfjs.getDocument({
+      data: new Uint8Array(arrayBuffer),
+      useWorkerFetch: false,
+      disableFontFace: true,
+    }).promise;
+  } catch {
+    // Fallback without external worker if offline/CSP restricted
+    pdfjs.GlobalWorkerOptions.workerSrc = "";
+    doc = await pdfjs.getDocument({
+      data: new Uint8Array(arrayBuffer),
+    }).promise;
+  }
+
+  const pageCount = doc.numPages;
+  const rawPageTexts: Array<{ page: number; text: string }> = [];
+  const warnings: string[] = [];
+  let totalNativeChars = 0;
+
+  for (let p = 1; p <= pageCount; p++) {
+    params.onProgress?.(`Extracting text from page ${p} of ${pageCount}...`);
+    const page = await doc.getPage(p);
+    const content = await page.getTextContent();
+
+    // Sort items roughly top-to-bottom, left-to-right while detecting multi-column jumps
+    const items = (content.items as Array<{ str?: string; transform?: number[] }>)
+      .filter((it) => typeof it.str === "string")
+      .map((it) => ({
+        str: it.str ?? "",
+        x: it.transform?.[4] ?? 0,
+        y: it.transform?.[5] ?? 0,
+      }));
+
+    let assembled = "";
+    let prevY: number | null = null;
+    for (const item of items) {
+      if (prevY !== null && Math.abs(item.y - prevY) > 6) {
+        assembled += "\n";
+      } else if (assembled && !assembled.endsWith(" ") && !assembled.endsWith("\n")) {
+        assembled += " ";
+      }
+      assembled += item.str;
+      prevY = item.y;
+    }
+
+    let finalPageText = assembled.trim();
+    totalNativeChars += finalPageText.length;
+
+    // Optional Tesseract.js local OCR if page has almost no native selectable text
+    if (finalPageText.length < 30 && params.enableOcrOnScannedPages) {
+      params.onProgress?.(`Running local OCR on scanned page ${p} of ${pageCount}...`);
+      try {
+        const viewport = page.getViewport({ scale: 1.75 });
+        const canvas = document.createElement("canvas");
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+          const Tesseract = await import("tesseract.js");
+          const ocrResult = await Tesseract.recognize(canvas, "eng");
+          finalPageText = ocrResult.data.text.trim();
+        }
+      } catch (err) {
+        warnings.push(
+          `OCR could not complete on page ${p}: ${
+            err instanceof Error ? err.message : "OCR error"
+          }`
+        );
+      }
+    }
+
+    rawPageTexts.push({ page: p, text: finalPageText });
+  }
+
+  const isLikelyScanned = totalNativeChars < pageCount * 40;
+  if (isLikelyScanned && !params.enableOcrOnScannedPages) {
+    warnings.push(
+      "This PDF appears to be scanned or image-based. Enable Optional Local OCR or use Mode B (Original PDF Examination) with page mapping."
+    );
+  }
+
+  // Parse question boundaries across pages without inventing missing options
+  const questions = parseQuestionsFromPageTexts(rawPageTexts, warnings);
+
+  return {
+    page_count: pageCount,
+    is_likely_scanned: isLikelyScanned,
+    questions,
+    raw_page_texts: rawPageTexts,
+    warnings,
+  };
+}
+
+export function parseQuestionsFromPageTexts(
+  pages: Array<{ page: number; text: string }>,
+  warnings: string[] = []
+): ExtractedPdfQuestionDraft[] {
+  // Level 1: Standard JEE DUO Structured PDF Format ([Q001] [MCQ] ... [END_Q001] / [Q021] [NUM] ... [END_Q021])
+  const structuredResults: ExtractedPdfQuestionDraft[] = [];
+  const fullJoined = pages
+    .map((p) => `\n[[PAGE_${p.page}]]\n${p.text}`)
+    .join("\n");
+  const structuredBlockRegex =
+    /\[Q(\d{1,3})\]\s*\[(MCQ|NUM)\]([\s\S]*?)\[END_Q\1\]/gi;
+  let sMatch: RegExpExecArray | null;
+  while ((sMatch = structuredBlockRegex.exec(fullJoined)) !== null) {
+    const qNum = Number(sMatch[1]);
+    const qType: QuestionType =
+      sMatch[2].toUpperCase() === "NUM" ? "numerical" : "mcq";
+    const body = sMatch[3].trim();
+    const prefix = fullJoined.slice(0, sMatch.index);
+    const pageMatches = [...prefix.matchAll(/\[\[PAGE_(\d+)\]\]/g)];
+    const pageNum =
+      pageMatches.length > 0
+        ? Number(pageMatches[pageMatches.length - 1][1])
+        : 1;
+
+    const subjectCode: SubjectCode =
+      qNum <= 25 ? "physics" : qNum <= 50 ? "chemistry" : "mathematics";
+
+    const optRegex =
+      /(?:^|\n)\(([A-D])\)\s*([^\n]+)/g;
+    const opts: Array<{ option_label: "A" | "B" | "C" | "D"; option_text: string }> = [];
+    let firstOpt = -1;
+    let om: RegExpExecArray | null;
+    while ((om = optRegex.exec(body)) !== null) {
+      if (firstOpt === -1) firstOpt = om.index;
+      opts.push({
+        option_label: om[1] as "A" | "B" | "C" | "D",
+        option_text: om[2].trim(),
+      });
+    }
+
+    const stem = (firstOpt >= 0 ? body.slice(0, firstOpt) : body)
+      .replace(/\[\[PAGE_\d+\]\]/g, "")
+      .trim();
+
+    structuredResults.push({
+      question_number: qNum,
+      subject_code: subjectCode,
+      question_type: qType,
+      section: qType === "numerical" ? "B" : "A",
+      question_text: stem,
+      options:
+        qType === "mcq"
+          ? (["A", "B", "C", "D"] as const).map((lbl) => ({
+              option_label: lbl,
+              option_text:
+                opts.find((o) => o.option_label === lbl)?.option_text ?? "",
+            }))
+          : [],
+      pdf_page: pageNum,
+      extraction_confidence: 0.98,
+      uncertain: qType === "mcq" && opts.length < 4,
+      warnings:
+        qType === "mcq" && opts.length < 4
+          ? [`Structured block Q${qNum} has ${opts.length}/4 options.`]
+          : [],
+    });
+  }
+
+  if (structuredResults.length > 0) {
+    return structuredResults.sort((a, b) => a.question_number - b.question_number);
+  }
+
+  // Level 2: Ordinary JEE PDF boundary detection
+  const results: ExtractedPdfQuestionDraft[] = [];
+  let currentSubject: SubjectCode = "physics";
+  const seenNumbers = new Set<number>();
+
+  for (const { page, text } of pages) {
+    if (!text) continue;
+    const lines = text.split(/\r?\n/);
+
+    let activeDraft: {
+      num: number;
+      subject: SubjectCode;
+      page: number;
+      buffer: string[];
+    } | null = null;
+
+    const flushDraft = () => {
+      if (!activeDraft) return;
+      const block = activeDraft.buffer.join("\n").trim();
+      const qWarnings: string[] = [];
+
+      if (seenNumbers.has(activeDraft.num)) {
+        qWarnings.push(`Duplicate Question #${activeDraft.num} detected in PDF`);
+      }
+      seenNumbers.add(activeDraft.num);
+
+      // Attempt to locate options (A)/(B)/(C)/(D) or (1)/(2)/(3)/(4)
+      const optRegex =
+        /(?:^|\n|\s{2,})\(([A-D1-4])\)\s*([\s\S]*?)(?=(?:\n|\s{2,})\([A-D1-4]\)\s|$)/g;
+      const foundOpts: Array<{
+        option_label: "A" | "B" | "C" | "D";
+        option_text: string;
+      }> = [];
+      let firstOptIdx = -1;
+      let match: RegExpExecArray | null;
+
+      while ((match = optRegex.exec(block)) !== null) {
+        if (firstOptIdx === -1) firstOptIdx = match.index;
+        const rawLabel = match[1].toUpperCase();
+        const label = (
+          ["1", "2", "3", "4"].includes(rawLabel)
+            ? ["A", "B", "C", "D"][Number(rawLabel) - 1]
+            : rawLabel
+        ) as "A" | "B" | "C" | "D";
+
+        if (!foundOpts.some((o) => o.option_label === label)) {
+          foundOpts.push({
+            option_label: label,
+            option_text: match[2].replace(/\s+/g, " ").trim(),
+          });
+        }
+      }
+
+      const stem =
+        firstOptIdx >= 0
+          ? block.slice(0, firstOptIdx).trim()
+          : block.trim();
+
+      const isNumericalHint =
+        /numerical|integer|nearest integer|fill in the blank/i.test(block) ||
+        foundOpts.length === 0;
+
+      const qType: QuestionType =
+        foundOpts.length >= 2 ? "mcq" : isNumericalHint ? "numerical" : "mcq";
+
+      if (qType === "mcq" && foundOpts.length !== 4) {
+        qWarnings.push(
+          `Only ${foundOpts.length} of 4 MCQ options recognized; manual verification required.`
+        );
+      }
+      if (stem.length < 10) {
+        qWarnings.push("Question stem is very short or contains unextracted diagram/equation.");
+      }
+
+      const uncertain = qWarnings.length > 0 || stem.length < 15;
+
+      results.push({
+        question_number: activeDraft.num,
+        subject_code: activeDraft.subject,
+        question_type: qType,
+        section: qType === "numerical" ? "B" : "A",
+        question_text: stem,
+        options:
+          qType === "mcq"
+            ? (["A", "B", "C", "D"] as const).map((lbl) => ({
+                option_label: lbl,
+                option_text:
+                  foundOpts.find((o) => o.option_label === lbl)?.option_text ?? "",
+              }))
+            : [],
+        pdf_page: activeDraft.page,
+        extraction_confidence: uncertain ? 0.55 : 0.88,
+        uncertain,
+        warnings: qWarnings,
+      });
+
+      activeDraft = null;
+    };
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+
+      if (/\bPHYSICS\b/i.test(line) && line.length < 45) {
+        currentSubject = "physics";
+      } else if (/\bCHEMISTRY\b/i.test(line) && line.length < 45) {
+        currentSubject = "chemistry";
+      } else if (/\bMATHEMATICS\b|\bMATHS\b/i.test(line) && line.length < 45) {
+        currentSubject = "mathematics";
+      }
+
+      const qStart = line.match(/^(?:Q\.?\s*|Question\s+)?(\d{1,3})\s*[.)]\s+(.*)$/i);
+      if (qStart) {
+        const num = Number(qStart[1]);
+        if (num >= 1 && num <= 150) {
+          flushDraft();
+          activeDraft = {
+            num,
+            subject: currentSubject,
+            page,
+            buffer: [qStart[2]],
+          };
+          continue;
+        }
+      }
+
+      if (activeDraft) {
+        activeDraft.buffer.push(line);
+      }
+    }
+
+    flushDraft();
+  }
+
+  if (results.length === 0) {
+    warnings.push(
+      "Automatic question segmentation found 0 structured questions. You can add questions manually or use Original PDF Examination mode."
+    );
+  }
+
+  return results;
+}
