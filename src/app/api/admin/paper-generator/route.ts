@@ -6,6 +6,7 @@ import {
   importGenerationJobToDraftExam,
   type PaperGeneratorConfig,
 } from "@/lib/paper-generator/engine";
+import { getConfiguredGeminiKeyCount } from "@/lib/paper-generator/ai-keys";
 
 export async function GET(request: NextRequest) {
   const user = await getAuthenticatedUser();
@@ -49,6 +50,7 @@ export async function GET(request: NextRequest) {
       jobs: jobs.rows,
       drafts,
       python_worker_online: workers.rows.length > 0,
+      gemini_keys_configured: getConfiguredGeminiKeyCount(),
     };
   });
 
