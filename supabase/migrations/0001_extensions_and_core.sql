@@ -13,27 +13,34 @@ EXCEPTION WHEN OTHERS THEN
 END
 $$;
 
--- Ensure auth schema and auth.uid() exist when running in standalone PostgreSQL / PGlite
+-- Ensure auth schema and auth.users exist when running in standalone PostgreSQL / PGlite
+-- On Supabase Cloud, schema auth and auth.users already exist and are owned by supabase_auth_admin.
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'auth') THEN
     EXECUTE 'CREATE SCHEMA auth';
   END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_tables WHERE schemaname = 'auth' AND tablename = 'users'
+  ) THEN
+    EXECUTE $tbl$
+      CREATE TABLE auth.users (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        email text UNIQUE NOT NULL,
+        encrypted_password text,
+        raw_user_meta_data jsonb NOT NULL DEFAULT '{}'::jsonb,
+        reset_token_hash text,
+        reset_token_expires_at timestamptz,
+        email_confirmed_at timestamptz DEFAULT now(),
+        last_sign_in_at timestamptz,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )
+    $tbl$;
+  END IF;
 END
 $$;
-
-CREATE TABLE IF NOT EXISTS auth.users (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  email text UNIQUE NOT NULL,
-  encrypted_password text,
-  raw_user_meta_data jsonb NOT NULL DEFAULT '{}'::jsonb,
-  reset_token_hash text,
-  reset_token_expires_at timestamptz,
-  email_confirmed_at timestamptz DEFAULT now(),
-  last_sign_in_at timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
 
 -- Create Supabase-compatible roles if missing in standalone PostgreSQL
 DO $$
