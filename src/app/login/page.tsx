@@ -15,25 +15,45 @@ export default async function LoginPage({
 }: {
   searchParams: Promise<{ next?: string }>;
 }) {
-  const user = await getAuthenticatedUser();
   const params = await searchParams;
+  const supabaseConfigured = isSupabaseCloudConfigured();
+  const localAllowed = isLocalEngineAllowed();
+
+  let user = null;
+  let roster: Awaited<ReturnType<typeof getInvitationRosterStatus>> = [];
+  let runtimeMode: "supabase_cloud" | "local_postgres" | "unconfigured" =
+    supabaseConfigured
+      ? "supabase_cloud"
+      : localAllowed
+      ? "local_postgres"
+      : "unconfigured";
+
+  if (runtimeMode !== "unconfigured") {
+    try {
+      user = await getAuthenticatedUser();
+    } catch {
+      runtimeMode = "unconfigured";
+    }
+  }
+
   if (user) {
     redirect(params.next || "/dashboard");
   }
 
-  const roster = await getInvitationRosterStatus();
+  if (runtimeMode !== "unconfigured") {
+    try {
+      roster = await getInvitationRosterStatus();
+    } catch {
+      runtimeMode = "unconfigured";
+      roster = [];
+    }
+  }
 
   return (
     <LoginClient
       roster={roster}
       nextPath={params.next || "/dashboard"}
-      runtimeMode={
-        isSupabaseCloudConfigured()
-          ? "supabase_cloud"
-          : isLocalEngineAllowed()
-          ? "local_postgres"
-          : "unconfigured"
-      }
+      runtimeMode={runtimeMode}
     />
   );
 }
