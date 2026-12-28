@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
+import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   CheckCircle2,
   KeyRound,
@@ -55,8 +56,55 @@ export function LoginClient({
   );
 
   const [loading, setLoading] = React.useState(false);
+  const [googleLoading, setGoogleLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const errParam = new URLSearchParams(window.location.search).get("error");
+    if (errParam === "not_invited") {
+      setError(
+        "This Gmail address is not on the JEE DUO private invitation list. Only Kunal and Vaishnavi's authorised emails can sign in."
+      );
+    } else if (errParam === "auth_callback_failed") {
+      setError("Google sign-in could not be completed. Please try again.");
+    }
+  }, []);
+
+  async function handleGoogleSignIn() {
+    setError(null);
+    setNotice(null);
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) {
+      setError(
+        "Google Sign-In requires Supabase Cloud credentials (NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY)."
+      );
+      return;
+    }
+    setGoogleLoading(true);
+    try {
+      const redirectTo = `${window.location.origin}/auth/callback?next=${encodeURIComponent(
+        nextPath || "/dashboard"
+      )}`;
+      const { error: oauthErr } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo,
+          queryParams: {
+            prompt: "select_account",
+          },
+        },
+      });
+      if (oauthErr) {
+        setError(oauthErr.message);
+        setGoogleLoading(false);
+      }
+    } catch {
+      setError("Network error while starting Google Sign-In.");
+      setGoogleLoading(false);
+    }
+  }
 
   async function handleSignIn(e: React.FormEvent) {
     e.preventDefault();
@@ -358,7 +406,39 @@ export function LoginClient({
               ) : null}
 
               {tab === "signin" ? (
-                <form onSubmit={handleSignIn} className="space-y-4">
+                <div className="space-y-4">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    data-testid="signin-google"
+                    disabled={googleLoading || loading}
+                    onClick={() => void handleGoogleSignIn()}
+                    className="w-full"
+                  >
+                    <svg
+                      className="h-4 w-4"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                    >
+                      <path
+                        fill="currentColor"
+                        d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.46-1.71 4.28-5.27 4.28-3.17 0-5.76-2.62-5.76-5.86s2.59-5.86 5.76-5.86c1.81 0 3.02.77 3.71 1.43l2.53-2.44C16.79 4.1 14.69 3.2 12.17 3.2 7.21 3.2 3.2 7.21 3.2 12.17s4.01 8.97 8.97 8.97c5.18 0 8.61-3.64 8.61-8.77 0-.59-.06-1.04-.14-1.27z"
+                      />
+                    </svg>
+                    {googleLoading
+                      ? "Redirecting to Google…"
+                      : "Continue with Google (Gmail)"}
+                  </Button>
+
+                  <div className="relative flex items-center justify-center text-[11px] text-secondary">
+                    <span className="border-t border-border w-full" />
+                    <span className="px-2 bg-surface shrink-0">
+                      or sign in with password
+                    </span>
+                    <span className="border-t border-border w-full" />
+                  </div>
+
+                  <form onSubmit={handleSignIn} className="space-y-4">
                   <div>
                     <Label htmlFor="signin-email">Email Address</Label>
                     <Input
@@ -396,6 +476,7 @@ export function LoginClient({
                     {loading ? "Authenticating..." : "Sign In"}
                   </Button>
                 </form>
+                </div>
               ) : null}
 
               {tab === "activate" ? (
