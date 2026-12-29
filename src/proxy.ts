@@ -29,7 +29,32 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // 1. Supabase Cloud SSR Auth path: validate & refresh session via @supabase/ssr getUser()
+  // 1. Check valid local JWT session cookie (prevents /login <-> /dashboard redirect loop)
+  const localToken = request.cookies.get(SESSION_COOKIE_NAME)?.value;
+  let hasValidLocalSession = false;
+  let localIsAdmin = false;
+
+  if (localToken) {
+    try {
+      const secretRaw =
+        process.env.JEE_DUO_SESSION_SECRET?.trim() ||
+        (process.env.NODE_ENV !== "production"
+          ? "jee-duo-local-dev-only-secret-key-minimum-32-chars-987654"
+          : "");
+      if (secretRaw) {
+        const { payload } = await jwtVerify(
+          localToken,
+          new TextEncoder().encode(secretRaw)
+        );
+        hasValidLocalSession = Boolean(payload.sub);
+        localIsAdmin = payload.adm === true;
+      }
+    } catch {
+      hasValidLocalSession = false;
+    }
+  }
+
+  // 2. Supabase Cloud SSR Auth path: validate & refresh session via @supabase/ssr getUser()
   if (isSupabaseConfiguredInEdge()) {
     let response = NextResponse.next({ request });
 
@@ -54,62 +79,50 @@ export async function proxy(request: NextRequest) {
       }
     );
 
-    // IMPORTANT: Always use getUser() on the server (never getSession()) to verify JWT authenticity.
     const {
       data: { user },
     } = await supabase.auth.getUser();
 
+    const isAuthed = Boolean(user) || hasValidLocalSession;
+
     if (pathname === "/") {
-      const dest = user ? "/dashboard" : "/login";
+      const dest = isAuthed ? "/dashboard" : "/login";
       return NextResponse.redirect(new URL(dest, request.url));
     }
 
-    if (!user) {
+    if (!isAuthed) {
       const loginUrl = new URL("/login", request.url);
       loginUrl.searchParams.set("next", pathname);
       return NextResponse.redirect(loginUrl);
     }
 
+    if (!user && hasValidLocalSession && pathname.startsWith("/admin") && !localIsAdmin) {
+      return NextResponse.redirect(
+        new URL("/dashboard?denied=admin", request.url)
+      );
+    }
+
     return response;
   }
 
-  // 2. Local PGlite / Parity Engine Auth path (development & automated E2E)
-  const localToken = request.cookies.get(SESSION_COOKIE_NAME)?.value;
-
+  // 3. Local PGlite / Parity Engine Auth path (development & automated E2E)
   if (pathname === "/") {
-    const dest = localToken ? "/dashboard" : "/login";
+    const dest = hasValidLocalSession ? "/dashboard" : "/login";
     return NextResponse.redirect(new URL(dest, request.url));
   }
 
-  if (!localToken) {
+  if (!hasValidLocalSession) {
     const loginUrl = new URL("/login", request.url);
     loginUrl.searchParams.set("next", pathname);
-    return NextResponse.redirect(loginUrl);
+    const res = NextResponse.redirect(loginUrl);
+    if (localToken) res.cookies.delete(SESSION_COOKIE_NAME);
+    return res;
   }
 
-  try {
-    const secretRaw =
-      process.env.JEE_DUO_SESSION_SECRET?.trim() ||
-      (process.env.NODE_ENV !== "production"
-        ? "jee-duo-local-dev-only-secret-key-minimum-32-chars-987654"
-        : "");
-    if (secretRaw) {
-      const { payload } = await jwtVerify(
-        localToken,
-        new TextEncoder().encode(secretRaw)
-      );
-      // Server Components & API routes re-verify roles against PostgreSQL;
-      // Proxy provides fast network-boundary defense-in-depth for /admin.
-      if (pathname.startsWith("/admin") && payload.adm !== true) {
-        return NextResponse.redirect(
-          new URL("/dashboard?denied=admin", request.url)
-        );
-      }
-    }
-  } catch {
-    const res = NextResponse.redirect(new URL("/login", request.url));
-    res.cookies.delete(SESSION_COOKIE_NAME);
-    return res;
+  if (pathname.startsWith("/admin") && !localIsAdmin) {
+    return NextResponse.redirect(
+      new URL("/dashboard?denied=admin", request.url)
+    );
   }
 
   return NextResponse.next();
