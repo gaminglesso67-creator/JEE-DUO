@@ -294,11 +294,13 @@ export async function redeemInvitationAndRegister(params: {
       userId = data.user.id;
     } else {
       const pwHash = hashPasswordScrypt(params.password);
+      const generatedId = crypto.randomUUID();
       const userInsert = await tx.query<{ id: string }>(
-        `INSERT INTO auth.users (email, encrypted_password, raw_user_meta_data, email_confirmed_at, last_sign_in_at)
-         VALUES ($1, $2, $3::jsonb, now(), now())
+        `INSERT INTO auth.users (id, email, encrypted_password, raw_user_meta_data, email_confirmed_at, last_sign_in_at)
+         VALUES ($1, $2, $3, $4::jsonb, now(), now())
          RETURNING id`,
         [
+          generatedId,
           normalizedEmail,
           pwHash,
           JSON.stringify({ display_name: displayName }),
