@@ -172,3 +172,126 @@ export async function callGeminiWithFailover(params: {
     error: lastError,
   };
 }
+
+/**
+ * Sends a PDF (base64) or raw text directly to Gemini 2.5 Flash using the 4-key failover pool.
+ * Handles scanned PDFs, complex LaTeX equations, and irregular table layouts natively.
+ */
+export async function callGeminiPdfWithFailover(params: {
+  prompt: string;
+  pdfBase64?: string;
+  model?: string;
+}): Promise<{
+  ok: boolean;
+  text: string | null;
+  usedKeySlot: number | null;
+  attempts: number;
+  error?: string;
+}> {
+  const keys = getGeminiApiKeys();
+  if (keys.length === 0) {
+    return {
+      ok: false,
+      text: null,
+      usedKeySlot: null,
+      attempts: 0,
+      error: "No GEMINI_API_KEY configured.",
+    };
+  }
+
+  const model = params.model ?? "gemini-2.5-flash";
+  const now = Date.now();
+  const indexed = keys.map((key, idx) => ({
+    key,
+    slot: idx + 1,
+    inCooldown: (keyCooldownUntil.get(key) ?? 0) > now,
+  }));
+  const rotated = [
+    ...indexed.slice(roundRobinCursor % indexed.length),
+    ...indexed.slice(0, roundRobinCursor % indexed.length),
+  ];
+  const ordered = [
+    ...rotated.filter((k) => !k.inCooldown),
+    ...rotated.filter((k) => k.inCooldown),
+  ];
+
+  const parts: Array<Record<string, unknown>> = [];
+  if (params.pdfBase64) {
+    parts.push({
+      inlineData: {
+        mimeType: "application/pdf",
+        data: params.pdfBase64,
+      },
+    });
+  }
+  parts.push({ text: params.prompt });
+
+  let attempts = 0;
+  let lastError = "All configured Gemini API keys failed.";
+
+  for (const entry of ordered) {
+    attempts += 1;
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        model
+      )}:generateContent?key=${encodeURIComponent(entry.key)}`;
+
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts }],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: "application/json",
+          },
+        }),
+      });
+
+      const bodyText = await res.text();
+      if (!res.ok) {
+        if (isQuotaOrRateLimitError(res.status, bodyText)) {
+          keyCooldownUntil.set(entry.key, Date.now() + RATE_LIMIT_COOLDOWN_MS);
+          lastError = `Key slot #${entry.slot} hit quota/rate limit (HTTP ${res.status}); rotated to next key.`;
+          continue;
+        }
+        lastError = `Key slot #${entry.slot} returned HTTP ${res.status}: ${bodyText.slice(0, 180)}`;
+        continue;
+      }
+
+      const json = JSON.parse(bodyText) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string }> };
+        }>;
+      };
+      const text =
+        json.candidates?.[0]?.content?.parts
+          ?.map((p) => p.text ?? "")
+          .join("") ?? null;
+
+      if (text) {
+        roundRobinCursor = entry.slot % keys.length;
+        return {
+          ok: true,
+          text,
+          usedKeySlot: entry.slot,
+          attempts,
+        };
+      }
+      lastError = `Key slot #${entry.slot} returned an empty response.`;
+    } catch (err) {
+      lastError =
+        err instanceof Error
+          ? `Key slot #${entry.slot} network error: ${err.message}`
+          : `Key slot #${entry.slot} network error.`;
+    }
+  }
+
+  return {
+    ok: false,
+    text: null,
+    usedKeySlot: null,
+    attempts,
+    error: lastError,
+  };
+}

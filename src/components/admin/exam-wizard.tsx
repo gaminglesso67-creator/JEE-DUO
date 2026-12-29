@@ -516,13 +516,46 @@ export function ExamCreationWizard({
 
       setPdfSignedUrl(upData.signedUrl);
 
-      if (report.questions.length > 0 && questions.length === 0) {
-        const mapped: WizardQuestionItem[] = report.questions.map((dq, idx) => {
+      let finalExtracted = report.questions;
+      let extractedByAi = false;
+
+      // Automatically invoke Gemini AI PDF reader when deterministic text extraction finds < 2 questions
+      if (finalExtracted.length < 2) {
+        setExtractStatus(
+          "Reading PDF with Gemini AI (4-key failover) to extract questions & equations..."
+        );
+        try {
+          const aiForm = new FormData();
+          aiForm.append("file", file);
+          aiForm.append("mode", "questions");
+          const aiRes = await fetch("/api/admin/ai-extract-pdf", {
+            method: "POST",
+            body: aiForm,
+          });
+          const aiData = await aiRes.json();
+          if (aiRes.ok && Array.isArray(aiData.questions) && aiData.questions.length > 0) {
+            finalExtracted = aiData.questions;
+            extractedByAi = true;
+            setExtractWarnings([]);
+          } else if (!aiRes.ok && aiData.error) {
+            setExtractWarnings((prev) => [...prev, `AI fallback: ${aiData.error}`]);
+          }
+        } catch {
+          // Keep deterministic report if AI endpoint fails
+        }
+      }
+
+      const hasOnlyPlaceholders =
+        questions.length === 0 ||
+        questions.every((q) => !q.question_text.trim());
+
+      if (finalExtracted.length > 0 && hasOnlyPlaceholders) {
+        const mapped: WizardQuestionItem[] = finalExtracted.map((dq, idx) => {
           const subj =
             subjects.find((s) => s.code === dq.subject_code) ?? subjects[0];
           return {
             question_number: idx + 1,
-            external_question_id: `PDF-Q${dq.question_number}`,
+            external_question_id: `Q${String(dq.question_number).padStart(3, "0")}`,
             subject_id: subj.id,
             chapter_id: "",
             chapter_tag_verified: false,
@@ -559,7 +592,7 @@ export function ExamCreationWizard({
       }
 
       setExtractStatus(
-        `Uploaded ${file.name} (${report.page_count} page(s), ${report.questions.length} extracted question block(s)).`
+        `Uploaded ${file.name} (${report.page_count} page(s), ${finalExtracted.length} question(s) extracted${extractedByAi ? " via Gemini AI" : ""}).`
       );
     } catch (err) {
       setError(
@@ -583,10 +616,30 @@ export function ExamCreationWizard({
         })),
       }),
     });
-    const data = await res.json();
+    let data = await res.json();
     if (!res.ok) {
       setError(data.error || "Failed to parse answer key.");
       return;
+    }
+
+    // Automatic Gemini AI fallback when deterministic parser finds 0 entries
+    if ((data.entries ?? []).length === 0 && keyRawInput.trim().length > 0) {
+      try {
+        const aiRes = await fetch("/api/admin/ai-extract-pdf", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: "answer_key",
+            rawText: keyRawInput,
+          }),
+        });
+        const aiData = await aiRes.json();
+        if (aiRes.ok && Array.isArray(aiData.entries) && aiData.entries.length > 0) {
+          data = aiData;
+        }
+      } catch {
+        // Keep original parse result
+      }
     }
 
     setKeyWarnings(data.globalWarnings ?? []);
