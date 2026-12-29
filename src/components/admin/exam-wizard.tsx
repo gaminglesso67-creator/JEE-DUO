@@ -1529,21 +1529,6 @@ export function ExamCreationWizard({
                   />
                 </label>
 
-                <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-border bg-surface text-foreground text-xs font-medium cursor-pointer hover:bg-elevated">
-                  <ImagePlus className="h-3.5 w-3.5" />
-                  {bulkUploadingDiagrams
-                    ? "Assigning Diagrams…"
-                    : "Upload Diagrams (PDF or Images by Q#)"}
-                  <input
-                    type="file"
-                    multiple
-                    accept="image/png,image/jpeg,image/webp,image/svg+xml,application/pdf"
-                    disabled={bulkUploadingDiagrams}
-                    onChange={handleBulkDiagramUpload}
-                    className="hidden"
-                  />
-                </label>
-
                 <Button
                   type="button"
                   variant="secondary"
@@ -1590,6 +1575,57 @@ export function ExamCreationWizard({
                 <PdfPageViewer pdfUrl={pdfSignedUrl} targetPage={1} />
               </div>
             ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {step === 2 ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ImagePlus className="h-4 w-4 text-accent" />
+              Question Diagrams (Separate from Question Paper)
+            </CardTitle>
+            <CardDescription>
+              Upload a multi-diagram PDF (e.g. Q009, Q012, Q035, Q041, Q060) or individual diagram images named by question number. Each diagram is automatically cropped and assigned to its question.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-accent text-accent-foreground text-xs font-medium cursor-pointer hover:bg-accent-hover">
+                <ImagePlus className="h-3.5 w-3.5" />
+                {bulkUploadingDiagrams
+                  ? "Cropping & Assigning Diagrams…"
+                  : "Upload Diagram PDF or Images by Q#"}
+                <input
+                  type="file"
+                  multiple
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml,application/pdf"
+                  disabled={bulkUploadingDiagrams}
+                  onChange={handleBulkDiagramUpload}
+                  className="hidden"
+                />
+              </label>
+              <span className="text-xs text-secondary">
+                {questions.filter((q) => Boolean(q.image_path)).length} diagram(s) currently attached
+              </span>
+            </div>
+
+            {questions.some((q) => Boolean(q.image_path)) ? (
+              <div className="flex flex-wrap gap-2">
+                {questions
+                  .filter((q) => Boolean(q.image_path))
+                  .map((q) => (
+                    <Badge key={q.question_number} variant="success">
+                      Q{q.question_number} ✓
+                    </Badge>
+                  ))}
+              </div>
+            ) : (
+              <p className="text-xs text-secondary">
+                No diagrams attached yet. First upload your Question Paper PDF above (so questions exist), then upload your Diagram PDF here.
+              </p>
+            )}
           </CardContent>
         </Card>
       ) : null}
