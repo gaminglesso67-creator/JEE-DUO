@@ -121,26 +121,34 @@ async function applyMigrationsAndBaseSeed(): Promise<void> {
     );
   }
 
-  // Ensure official JEE Main subjects & chapters exist idempotently
-  for (const subj of JEE_SYLLABUS) {
-    const subjRows = await queryRaw<{ id: string }>(
-      `INSERT INTO public.subjects (code, name, display_order)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, display_order = EXCLUDED.display_order
-       RETURNING id`,
-      [subj.code, subj.name, subj.order]
-    );
-    const subjectId = subjRows[0]?.id;
-    if (!subjectId) continue;
+  // Fast-path: skip the 90+ sequential chapter seed queries if syllabus is already seeded
+  const subjCountRows = await queryRaw<{ cnt: number }>(
+    `SELECT COUNT(*)::int AS cnt FROM public.subjects`
+  );
+  const alreadySeeded = (subjCountRows[0]?.cnt ?? 0) >= 3;
 
-    for (let idx = 0; idx < subj.chapters.length; idx++) {
-      const ch = subj.chapters[idx];
-      await queryRaw(
-        `INSERT INTO public.chapters (subject_id, name, syllabus_unit, display_order)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (subject_id, name) DO NOTHING`,
-        [subjectId, ch.name, ch.unit, idx + 1]
+  if (!alreadySeeded) {
+    // Ensure official JEE Main subjects & chapters exist idempotently
+    for (const subj of JEE_SYLLABUS) {
+      const subjRows = await queryRaw<{ id: string }>(
+        `INSERT INTO public.subjects (code, name, display_order)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, display_order = EXCLUDED.display_order
+         RETURNING id`,
+        [subj.code, subj.name, subj.order]
       );
+      const subjectId = subjRows[0]?.id;
+      if (!subjectId) continue;
+
+      for (let idx = 0; idx < subj.chapters.length; idx++) {
+        const ch = subj.chapters[idx];
+        await queryRaw(
+          `INSERT INTO public.chapters (subject_id, name, syllabus_unit, display_order)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (subject_id, name) DO NOTHING`,
+          [subjectId, ch.name, ch.unit, idx + 1]
+        );
+      }
     }
   }
 

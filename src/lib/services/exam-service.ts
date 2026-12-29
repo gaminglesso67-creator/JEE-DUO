@@ -38,7 +38,16 @@ import {
    1. Lazy Server-Authoritative Expiration & Shared Room Reconciliation
    ============================================================================ */
 
-export async function reconcileExpiredAttemptsAndRooms(): Promise<void> {
+let lastReconcileAtMs = 0;
+const RECONCILE_COOLDOWN_MS = 30_000;
+
+export async function reconcileExpiredAttemptsAndRooms(force = false): Promise<void> {
+  const now = Date.now();
+  if (!force && now - lastReconcileAtMs < RECONCILE_COOLDOWN_MS) {
+    return;
+  }
+  lastReconcileAtMs = now;
+
   const expiredIds = await withServiceTransaction(async (tx) => {
     const res = await tx.query<{ id: string }>(
       `SELECT id

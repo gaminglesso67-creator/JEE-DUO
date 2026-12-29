@@ -54,7 +54,21 @@ export async function proxy(request: NextRequest) {
     }
   }
 
-  // 2. Supabase Cloud SSR Auth path: validate & refresh session via @supabase/ssr getUser()
+  // 2. Fast-path: if the user already has a valid signed jee_duo_session cookie,
+  // skip the remote Supabase Auth network round-trip in proxy.ts (<1ms routing!).
+  if (hasValidLocalSession) {
+    if (pathname === "/") {
+      return NextResponse.redirect(new URL("/dashboard", request.url));
+    }
+    if (pathname.startsWith("/admin") && !localIsAdmin) {
+      return NextResponse.redirect(
+        new URL("/dashboard?denied=admin", request.url)
+      );
+    }
+    return NextResponse.next();
+  }
+
+  // 3. Supabase Cloud SSR Auth path: validate & refresh session via @supabase/ssr getUser()
   if (isSupabaseConfiguredInEdge()) {
     let response = NextResponse.next({ request });
 
