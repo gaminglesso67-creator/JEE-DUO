@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Eye,
   FileText,
+  ImagePlus,
   Layers,
   Plus,
   Save,
@@ -162,6 +163,104 @@ export function ExamCreationWizard({
   const [keyWarnings, setKeyWarnings] = React.useState<string[]>([]);
   const [correctionReason, setCorrectionReason] = React.useState("");
   const [aiEnriching, setAiEnriching] = React.useState(false);
+  const [bulkUploadingDiagrams, setBulkUploadingDiagrams] = React.useState(false);
+
+  async function handleBulkDiagramUpload(
+    e: React.ChangeEvent<HTMLInputElement>
+  ) {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setBulkUploadingDiagrams(true);
+    setError(null);
+    setSuccessMsg(null);
+
+    try {
+      let activeVerId = versionId;
+      if (!activeVerId) {
+        const saved = await saveDraftToServer();
+        activeVerId = saved?.savedVersionId ?? undefined;
+      }
+      if (!activeVerId) {
+        setError("Save the draft first before uploading diagrams.");
+        return;
+      }
+
+      const assigned: number[] = [];
+      const unmatched: string[] = [];
+
+      for (const file of Array.from(files)) {
+        // Parse question number from filenames like Q009.png, q12_circuit.jpg, 35.webp, Question_41.svg
+        const baseName = file.name.replace(/\.[^.]+$/, "");
+        const match = baseName.match(
+          /(?:^|[^0-9])(?:q|question)?[_\-\s]*0*(\d{1,3})(?:[^0-9]|$)/i
+        );
+        const qNum = match ? Number(match[1]) : NaN;
+
+        if (!Number.isInteger(qNum) || qNum < 1 || qNum > 150) {
+          unmatched.push(file.name);
+          continue;
+        }
+
+        const targetExists = questions.some((q) => q.question_number === qNum);
+        if (!targetExists) {
+          unmatched.push(`${file.name} (Q${qNum} not in draft)`);
+          continue;
+        }
+
+        const form = new FormData();
+        form.append("file", file);
+        form.append("bucket", "question-assets");
+        form.append("testVersionId", activeVerId);
+        form.append("fileType", "question_image");
+
+        const upRes = await fetch("/api/storage/upload", {
+          method: "POST",
+          body: form,
+        });
+        const upData = await upRes.json();
+        if (!upRes.ok) {
+          throw new Error(
+            upData.error || `Failed to upload diagram ${file.name}.`
+          );
+        }
+
+        setQuestions((prev) =>
+          prev.map((q) =>
+            q.question_number === qNum
+              ? { ...q, image_path: upData.storagePath }
+              : q
+          )
+        );
+        assigned.push(qNum);
+      }
+
+      if (assigned.length > 0) {
+        assigned.sort((a, b) => a - b);
+        setSuccessMsg(
+          `Assigned ${assigned.length} diagram(s) automatically: ${assigned
+            .map((n) => `Q${n}`)
+            .join(", ")}.${
+            unmatched.length > 0
+              ? ` Unmatched: ${unmatched.join(", ")}`
+              : ""
+          }`
+        );
+      } else {
+        setError(
+          `No diagrams matched. Name files with their question number (e.g. Q009.png, 12.jpg, Q35.webp). Unmatched: ${unmatched.join(
+            ", "
+          )}`
+        );
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Bulk diagram upload failed."
+      );
+    } finally {
+      setBulkUploadingDiagrams(false);
+      e.target.value = "";
+    }
+  }
 
   async function handleAiAutoFillRemaining() {
     if (questions.length === 0) return;
@@ -1367,6 +1466,21 @@ export function ExamCreationWizard({
                     accept="application/pdf"
                     data-testid="upload-paper-pdf"
                     onChange={handlePdfUpload}
+                    className="hidden"
+                  />
+                </label>
+
+                <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-border bg-surface text-foreground text-xs font-medium cursor-pointer hover:bg-elevated">
+                  <ImagePlus className="h-3.5 w-3.5" />
+                  {bulkUploadingDiagrams
+                    ? "Assigning Diagrams…"
+                    : "Upload Diagrams by Q# (Q009.png, 12.png…)"}
+                  <input
+                    type="file"
+                    multiple
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    disabled={bulkUploadingDiagrams}
+                    onChange={handleBulkDiagramUpload}
                     className="hidden"
                   />
                 </label>
