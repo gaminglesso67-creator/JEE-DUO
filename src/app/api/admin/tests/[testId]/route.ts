@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth/session";
 import { withRlsTransaction, withServiceTransaction } from "@/lib/db/postgres";
+import { invalidateAnalyticsCache } from "@/lib/services/analytics-service";
 import {
   applyPublishedAnswerKeyCorrection,
   createRevisedExaminationVersion,
@@ -384,6 +385,21 @@ export async function DELETE(
   const { testId } = await context.params;
 
   const deleted = await withServiceTransaction(async (tx) => {
+    // Clear circular active_version_id FK and remove dependent attempts/rooms before deleting the test
+    await tx.query(
+      `UPDATE public.tests SET active_version_id = NULL WHERE id = $1`,
+      [testId]
+    );
+    await tx.query(
+      `DELETE FROM public.attempts
+       WHERE test_version_id IN (SELECT id FROM public.test_versions WHERE test_id = $1)`,
+      [testId]
+    );
+    await tx.query(
+      `DELETE FROM public.exam_rooms
+       WHERE test_version_id IN (SELECT id FROM public.test_versions WHERE test_id = $1)`,
+      [testId]
+    );
     const res = await tx.query<{ id: string }>(
       `DELETE FROM public.tests WHERE id = $1 RETURNING id`,
       [testId]
@@ -395,5 +411,6 @@ export async function DELETE(
     return NextResponse.json({ error: "Examination not found." }, { status: 404 });
   }
 
+  invalidateAnalyticsCache();
   return NextResponse.json({ deleted: true, testId: deleted.id });
 }

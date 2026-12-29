@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth/session";
 import { withServiceTransaction } from "@/lib/db/postgres";
+import { invalidateAnalyticsCache } from "@/lib/services/analytics-service";
 
 export async function DELETE(
   _request: NextRequest,
@@ -31,5 +32,6 @@ export async function DELETE(
     return NextResponse.json({ error: "Attempt record not found." }, { status: 404 });
   }
 
+  invalidateAnalyticsCache();
   return NextResponse.json({ deleted: true, attemptId: deleted.id });
 }
