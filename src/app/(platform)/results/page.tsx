@@ -12,6 +12,12 @@ import {
 import { EmptyState } from "@/components/ui/feedback-states";
 import { formatDurationHuman, formatISTDateTime } from "@/lib/utils";
 import { DeleteRecordButton } from "@/components/admin/delete-record-button";
+import {
+  DEFAULT_CANDIDATE_POPULATION,
+  formatIndianNumber,
+  formatPercentile,
+  getPercentileDisclosureText,
+} from "@/lib/engine/percentile";
 
 export const metadata = { title: "Examination Results" };
 
@@ -36,6 +42,9 @@ export default async function ResultsIndexPage() {
       accuracy: string | number | null;
       elapsed_seconds: number | null;
       released_at: string | null;
+      estimated_percentile: string | number | null;
+      estimated_air: number | null;
+      is_practice_estimate: boolean | null;
     }>(
       `SELECT a.id AS attempt_id,
               a.attempt_number,
@@ -51,7 +60,10 @@ export default async function ResultsIndexPage() {
               COALESCE(r.maximum_marks, a.maximum_marks) AS maximum_marks,
               r.accuracy,
               r.elapsed_seconds,
-              r.released_at
+              r.released_at,
+              r.estimated_percentile,
+              r.estimated_air,
+              r.is_practice_estimate
        FROM public.attempts a
        JOIN public.test_versions tv ON tv.id = a.test_version_id
        JOIN public.tests t ON t.id = tv.test_id
@@ -133,6 +145,16 @@ export default async function ResultsIndexPage() {
                         <div className="text-xs text-secondary">
                           {Number(r.accuracy ?? 0)}% Accuracy
                         </div>
+                        {r.estimated_percentile !== null &&
+                        r.estimated_percentile !== undefined ? (
+                          <div className="text-[11px] text-accent mt-0.5">
+                            Est. {formatPercentile(Number(r.estimated_percentile))}%ile
+                            {r.estimated_air !== null
+                              ? ` • AIR ${formatIndianNumber(Number(r.estimated_air))}`
+                              : ""}
+                            {r.is_practice_estimate ? " (Practice)" : ""}
+                          </div>
+                        ) : null}
                       </div>
                     ) : (
                       <Badge variant="warning">
@@ -159,6 +181,9 @@ export default async function ResultsIndexPage() {
               </Card>
             );
           })}
+          <p className="text-[11px] text-secondary pt-1">
+            {getPercentileDisclosureText(DEFAULT_CANDIDATE_POPULATION)}
+          </p>
         </div>
       )}
     </div>

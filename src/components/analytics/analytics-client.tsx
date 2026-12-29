@@ -32,6 +32,12 @@ import {
   Label,
 } from "@/components/ui/primitives";
 import { EmptyState } from "@/components/ui/feedback-states";
+import {
+  DEFAULT_CANDIDATE_POPULATION,
+  formatIndianNumber,
+  formatPercentile,
+  getPercentileDisclosureText,
+} from "@/lib/engine/percentile";
 import type { AuthenticatedUser } from "@/lib/types";
 import type { getDashboardAndAnalyticsData } from "@/lib/services/analytics-service";
 
@@ -586,6 +592,139 @@ export function AnalyticsClient({
           )}
         </CardContent>
       </Card>
+
+      {/* Estimated JEE Main Percentile & AIR Progression (Dual-Student) */}
+      {(() => {
+        const kunalProf = data.profiles.find((p) => p.student_slug === "kunal");
+        const vaishProf = data.profiles.find((p) => p.student_slug === "vaishnavi");
+        const eligibleMocks = data.attempts.filter(
+          (a) =>
+            a.test_category === "full_mock" &&
+            a.estimated_percentile !== null &&
+            a.estimated_percentile !== undefined
+        );
+        const series = eligibleMocks.map((a, idx) => ({
+          label: `${a.test_title.slice(0, 14)} #${idx + 1}`,
+          kunalPercentile:
+            a.user_id === kunalProf?.id ? a.estimated_percentile : null,
+          vaishPercentile:
+            a.user_id === vaishProf?.id ? a.estimated_percentile : null,
+          kunalAir: a.user_id === kunalProf?.id ? a.estimated_air : null,
+          vaishAir: a.user_id === vaishProf?.id ? a.estimated_air : null,
+        }));
+
+        if (series.length === 0) return null;
+
+        return (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">
+                  Estimated Percentile Progression
+                </CardTitle>
+                <CardDescription>
+                  Full-syllabus mock estimated percentile trend for Kunal &amp; Vaishnavi.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={series}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#27272A" />
+                      <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                      <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
+                      <Tooltip
+                        formatter={(val) =>
+                          typeof val === "number"
+                            ? `${formatPercentile(val)} %ile`
+                            : "—"
+                        }
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="kunalPercentile"
+                        name="Kunal"
+                        stroke="#3B82F6"
+                        strokeWidth={2}
+                        connectNulls
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="vaishPercentile"
+                        name="Vaishnavi"
+                        stroke="#EC4899"
+                        strokeWidth={2}
+                        connectNulls
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+                <p className="text-[11px] text-secondary">
+                  {getPercentileDisclosureText(
+                    data.student_cards[0]?.assumed_candidate_population ??
+                      DEFAULT_CANDIDATE_POPULATION
+                  )}
+                </p>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">
+                  Estimated AIR Progression (Rank 1 at Top)
+                </CardTitle>
+                <CardDescription>
+                  Vertical axis is reversed so improvement toward AIR 1 trends upward.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={series}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#27272A" />
+                      <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                      <YAxis
+                        reversed
+                        tick={{ fontSize: 11 }}
+                        tickFormatter={(v) => formatIndianNumber(Number(v))}
+                      />
+                      <Tooltip
+                        formatter={(val) =>
+                          typeof val === "number"
+                            ? `AIR ${formatIndianNumber(val)}`
+                            : "—"
+                        }
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="kunalAir"
+                        name="Kunal"
+                        stroke="#3B82F6"
+                        strokeWidth={2}
+                        connectNulls
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="vaishAir"
+                        name="Vaishnavi"
+                        stroke="#EC4899"
+                        strokeWidth={2}
+                        connectNulls
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+                <p className="text-[11px] text-secondary">
+                  {getPercentileDisclosureText(
+                    data.student_cards[0]?.assumed_candidate_population ??
+                      DEFAULT_CANDIDATE_POPULATION
+                  )}
+                </p>
+              </CardContent>
+            </Card>
+          </div>
+        );
+      })()}
     </div>
   );
 }
