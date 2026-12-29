@@ -9,39 +9,53 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
   }
 
-  const data = await withRlsTransaction(user.id, async (tx) => {
-    const listRes = await tx.query(
-      `SELECT id, notification_type, title, message, target_url, read_at, created_at
-       FROM public.notifications
-       WHERE user_id = $1
-       ORDER BY created_at DESC
-       LIMIT 60`,
-      [user.id]
-    );
-    const unreadRes = await tx.query<{ cnt: number }>(
-      `SELECT COUNT(*)::int AS cnt
-       FROM public.notifications
-       WHERE user_id = $1 AND read_at IS NULL`,
-      [user.id]
-    );
-    const prefsRes = await tx.query(
-      `SELECT * FROM public.notification_preferences WHERE user_id = $1`,
-      [user.id]
-    );
+  try {
+    const data = await withRlsTransaction(user.id, async (tx) => {
+      const listRes = await tx.query(
+        `SELECT id, notification_type, title, message, target_url, read_at, created_at
+         FROM public.notifications
+         WHERE user_id = $1
+         ORDER BY created_at DESC
+         LIMIT 60`,
+        [user.id]
+      );
+      const unreadRes = await tx.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt
+         FROM public.notifications
+         WHERE user_id = $1 AND read_at IS NULL`,
+        [user.id]
+      );
+      const prefsRes = await tx.query(
+        `SELECT * FROM public.notification_preferences WHERE user_id = $1`,
+        [user.id]
+      );
 
-    return {
-      notifications: listRes.rows,
-      unread_count: unreadRes.rows[0]?.cnt ?? 0,
-      preferences: prefsRes.rows[0] ?? null,
-      vapid_public_key: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim() || null,
-      email_provider_configured: Boolean(
-        process.env.RESEND_API_KEY?.trim() &&
-          process.env.EMAIL_FROM_ADDRESS?.trim()
-      ),
-    };
-  });
+      return {
+        notifications: listRes.rows,
+        unread_count: unreadRes.rows[0]?.cnt ?? 0,
+        preferences: prefsRes.rows[0] ?? null,
+        vapid_public_key: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim() || null,
+        email_provider_configured: Boolean(
+          process.env.RESEND_API_KEY?.trim() &&
+            process.env.EMAIL_FROM_ADDRESS?.trim()
+        ),
+      };
+    });
 
-  return NextResponse.json(data);
+    return NextResponse.json(data, {
+      headers: { "Cache-Control": "no-store" },
+    });
+  } catch (err) {
+    return NextResponse.json(
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Unable to load notifications.",
+      },
+      { status: 500 }
+    );
+  }
 }
 
 const MarkReadSchema = z.object({

@@ -57,9 +57,10 @@ export default function NotificationsPage() {
 
   const load = React.useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
-      const res = await fetch("/api/notifications");
-      const data = await res.json();
+      const res = await fetch("/api/notifications", { cache: "no-store" });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(data.error || "Unable to load notifications.");
         return;
