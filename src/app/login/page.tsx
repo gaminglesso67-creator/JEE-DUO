@@ -18,13 +18,14 @@ export default async function LoginPage({
   const params = await searchParams;
   const supabaseConfigured = isSupabaseCloudConfigured();
   const localAllowed = isLocalEngineAllowed();
+  const hasDatabaseUrl = Boolean(process.env.DATABASE_URL?.trim());
 
   let user = null;
   let roster: Awaited<ReturnType<typeof getInvitationRosterStatus>> = [];
   let runtimeMode: "supabase_cloud" | "local_postgres" | "unconfigured" =
     supabaseConfigured
       ? "supabase_cloud"
-      : localAllowed
+      : localAllowed || hasDatabaseUrl
       ? "local_postgres"
       : "unconfigured";
 
