@@ -77,6 +77,33 @@ export default function NotificationsPage() {
       }
       setVapidPublicKey(data.vapid_public_key ?? null);
       setEmailConfigured(Boolean(data.email_provider_configured));
+
+      // Auto-mark all notifications read as soon as the user opens /notifications
+      if (nextUnread > 0) {
+        fetch("/api/notifications", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mark_all: true }),
+        })
+          .then((r) => {
+            if (r.ok) {
+              const nowIso = new Date().toISOString();
+              setUnreadCount(0);
+              setNotifications((prev) =>
+                prev.map((n) => (n.read_at ? n : { ...n, read_at: nowIso }))
+              );
+              if (typeof window !== "undefined") {
+                window.dispatchEvent(
+                  new CustomEvent("jeeduo:unread-notifications", {
+                    detail: { count: 0 },
+                  })
+                );
+              }
+              router.refresh();
+            }
+          })
+          .catch(() => {});
+      }
     } catch {
       setError("Network error loading notifications.");
     } finally {
