@@ -224,7 +224,7 @@ export function ExamCreationWizard({
             form.append("file", pngFile);
             form.append("bucket", "question-assets");
             form.append("testVersionId", activeVerId);
-            form.append("fileType", "question_image");
+            form.append("fileType", "diagram_asset");
 
             const upRes = await fetch("/api/storage/upload", {
               method: "POST",
@@ -270,7 +270,7 @@ export function ExamCreationWizard({
         form.append("file", file);
         form.append("bucket", "question-assets");
         form.append("testVersionId", activeVerId);
-        form.append("fileType", "question_image");
+        form.append("fileType", "diagram_asset");
 
         const upRes = await fetch("/api/storage/upload", {
           method: "POST",
