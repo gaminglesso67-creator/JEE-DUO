@@ -161,6 +161,98 @@ export function ExamCreationWizard({
   const [keyRawInput, setKeyRawInput] = React.useState("");
   const [keyWarnings, setKeyWarnings] = React.useState<string[]>([]);
   const [correctionReason, setCorrectionReason] = React.useState("");
+  const [aiEnriching, setAiEnriching] = React.useState(false);
+
+  async function handleAiAutoFillRemaining() {
+    if (questions.length === 0) return;
+    setAiEnriching(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const allChapterNames = chapters.map((c) => c.name);
+      const batchSize = 15;
+      let totalEnriched = 0;
+
+      for (let start = 0; start < questions.length; start += batchSize) {
+        const slice = questions.slice(start, start + batchSize);
+        setExtractStatus(
+          `AI auto-filling solutions & chapter tags (${start + 1}–${Math.min(
+            start + batchSize,
+            questions.length
+          )} of ${questions.length})...`
+        );
+
+        const res = await fetch("/api/admin/ai-extract-pdf", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: "enrich_remaining",
+            chapters: allChapterNames,
+            items: slice.map((q) => ({
+              question_number: q.question_number,
+              subject:
+                subjects.find((s) => s.id === q.subject_id)?.name ?? "Physics",
+              question_type: q.question_type,
+              question_text: q.question_text,
+              answer: q.accepted_answers_raw || "Unverified",
+            })),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "AI auto-fill failed.");
+        }
+
+        const enrichedList = Array.isArray(data.enriched) ? data.enriched : [];
+        const byNum = new Map<number, Record<string, unknown>>();
+        for (const item of enrichedList) {
+          byNum.set(Number(item.question_number), item);
+        }
+
+        setQuestions((prev) =>
+          prev.map((q) => {
+            const match = byNum.get(q.question_number);
+            if (!match) return q;
+            const chName = String(match.chapter_name ?? "").toLowerCase().trim();
+            const matchedChapter = chapters.find(
+              (c) =>
+                c.subject_id === q.subject_id &&
+                (c.name.toLowerCase() === chName ||
+                  c.name.toLowerCase().includes(chName) ||
+                  chName.includes(c.name.toLowerCase()))
+            );
+            const diffRaw = String(match.difficulty ?? "moderate").toLowerCase();
+            const difficulty: DifficultyLevel =
+              diffRaw === "easy" || diffRaw === "hard" ? diffRaw : "moderate";
+
+            return {
+              ...q,
+              chapter_id: matchedChapter?.id ?? q.chapter_id,
+              chapter_tag_verified: matchedChapter ? true : q.chapter_tag_verified,
+              subtopic: String(match.subtopic ?? q.subtopic),
+              concept: String(match.concept ?? q.concept),
+              difficulty,
+              solution_text:
+                q.solution_text.trim() || String(match.solution_text ?? ""),
+            };
+          })
+        );
+        totalEnriched += enrichedList.length;
+      }
+
+      setExtractStatus(null);
+      setSuccessMsg(
+        `Gemini AI auto-filled solutions, chapters, subtopics, concepts & difficulty for ${totalEnriched} question(s).`
+      );
+    } catch (err) {
+      setExtractStatus(null);
+      setError(
+        err instanceof Error ? err.message : "AI auto-fill encountered an error."
+      );
+    } finally {
+      setAiEnriching(false);
+    }
+  }
 
   // Step 7 Preview state
   const [previewViewport, setPreviewViewport] = React.useState<"desktop" | "mobile">("desktop");
@@ -1698,6 +1790,18 @@ export function ExamCreationWizard({
                     onClick={() => void handleParseAnswerKey()}
                   >
                     Parse & Validate Key
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={aiEnriching || questions.length === 0}
+                    onClick={() => void handleAiAutoFillRemaining()}
+                  >
+                    {aiEnriching
+                      ? "AI Filling Solutions & Tags…"
+                      : "Auto-Fill Solutions & Tags with AI"}
                   </Button>
 
                   <Button

@@ -17,9 +17,17 @@ export async function POST(request: NextRequest) {
 
   try {
     const contentType = request.headers.get("content-type") ?? "";
-    let mode: "questions" | "answer_key" = "questions";
+    let mode: "questions" | "answer_key" | "enrich_remaining" = "questions";
     let pdfBase64: string | undefined;
     let rawText = "";
+    let enrichItems: Array<{
+      question_number: number;
+      subject: string;
+      question_type: string;
+      question_text: string;
+      answer: string;
+    }> = [];
+    let availableChapters: string[] = [];
 
     if (contentType.includes("multipart/form-data")) {
       const formData = await request.formData();
@@ -40,11 +48,73 @@ export async function POST(request: NextRequest) {
       if (typeof txt === "string") rawText = txt;
     } else {
       const body = (await request.json().catch(() => null)) as {
-        mode?: "questions" | "answer_key";
+        mode?: "questions" | "answer_key" | "enrich_remaining";
         rawText?: string;
+        items?: typeof enrichItems;
+        chapters?: string[];
       } | null;
-      mode = body?.mode === "answer_key" ? "answer_key" : "questions";
+      mode =
+        body?.mode === "answer_key"
+          ? "answer_key"
+          : body?.mode === "enrich_remaining"
+          ? "enrich_remaining"
+          : "questions";
       rawText = body?.rawText ?? "";
+      if (Array.isArray(body?.items)) enrichItems = body.items;
+      if (Array.isArray(body?.chapters)) availableChapters = body.chapters;
+    }
+
+    if (mode === "enrich_remaining") {
+      if (enrichItems.length === 0) {
+        return NextResponse.json(
+          { error: "Provide at least one question to enrich." },
+          { status: 400 }
+        );
+      }
+      const enrichPrompt = `You are a JEE Main academic expert. For each question below (with its verified answer), provide:
+1. "chapter_name": choose the closest matching chapter from this official list: ${availableChapters.slice(0, 120).join(", ")}
+2. "subtopic": concise 2-5 word subtopic
+3. "concept": concise key formula or concept tested
+4. "difficulty": one of "easy", "moderate", or "hard"
+5. "solution_text": clear, concise step-by-step JEE Main solution arriving at the verified answer (use $...$ for math).
+
+Return STRICT JSON:
+{
+  "enriched": [
+    {
+      "question_number": 1,
+      "chapter_name": "...",
+      "subtopic": "...",
+      "concept": "...",
+      "difficulty": "moderate",
+      "solution_text": "..."
+    }
+  ]
+}
+
+Questions:
+${JSON.stringify(enrichItems)}`;
+
+      const aiRes = await callGeminiPdfWithFailover({
+        prompt: enrichPrompt,
+        model: "gemini-2.5-flash",
+      });
+      if (!aiRes.ok || !aiRes.text) {
+        return NextResponse.json(
+          { error: aiRes.error || "Gemini AI enrichment failed." },
+          { status: 502 }
+        );
+      }
+      const cleaned = aiRes.text
+        .replace(/^```json\s*/i, "")
+        .replace(/^```\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .trim();
+      const parsed = JSON.parse(cleaned) as { enriched?: unknown[] };
+      return NextResponse.json({
+        enriched: Array.isArray(parsed.enriched) ? parsed.enriched : [],
+        usedKeySlot: aiRes.usedKeySlot,
+      });
     }
 
     if (!pdfBase64 && !rawText.trim()) {
