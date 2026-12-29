@@ -452,8 +452,9 @@ export function parseQuestionsFromPageTexts(
 }
 
 /**
- * Renders every page of a Diagram PDF into a crisp PNG Blob and detects the
- * question number on each page (e.g. "Q009", "Question 12") for automatic assignment.
+ * Renders a Diagram PDF and automatically crops EACH individual question diagram
+ * (even when 2+ diagrams like Q009 & Q012 share the same page) using the exact
+ * vertical Y-coordinate of each Qxxx heading on the page!
  */
 export async function renderDiagramPdfPages(file: File): Promise<
   Array<{ page: number; detectedQuestionNumber: number | null; pngBlob: Blob }>
@@ -472,31 +473,91 @@ export async function renderDiagramPdfPages(file: File): Promise<
     pngBlob: Blob;
   }> = [];
 
+  const scale = 2.0;
+
   for (let p = 1; p <= doc.numPages; p++) {
     const page = await doc.getPage(p);
+    const viewport = page.getViewport({ scale });
+    const pdfHeight = viewport.height / scale;
+
     const content = await page.getTextContent();
-    const pageText = (content.items as Array<{ str?: string }>)
-      .map((i) => i.str ?? "")
-      .join(" ");
+    const items = content.items as Array<{ str?: string; transform?: number[] }>;
 
-    const qMatch =
-      pageText.match(/\bQ\.?\s*0*(\d{1,3})\b/i) ??
-      pageText.match(/\bQuestion\s+(?:No\.?\s*)?0*(\d{1,3})\b/i);
-    const detectedQuestionNumber = qMatch ? Number(qMatch[1]) : null;
+    // Locate all Qxxx headings on this page with their top-down canvas Y coordinate
+    const markers: Array<{ qNum: number; canvasY: number }> = [];
+    for (const it of items) {
+      const txt = (it.str ?? "").trim();
+      const m = txt.match(/^Q0*(\d{1,3})\b/i);
+      if (m && it.transform) {
+        const qNum = Number(m[1]);
+        const pdfY = it.transform[5] ?? 0;
+        const canvasY = Math.max(0, (pdfHeight - pdfY) * scale - 28);
+        if (qNum >= 1 && qNum <= 150 && !markers.some((mk) => mk.qNum === qNum)) {
+          markers.push({ qNum, canvasY });
+        }
+      }
+    }
+    markers.sort((a, b) => a.canvasY - b.canvasY);
 
-    const viewport = page.getViewport({ scale: 2.0 });
-    const canvas = document.createElement("canvas");
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) continue;
+    // Render full page once at 2x resolution
+    const fullCanvas = document.createElement("canvas");
+    fullCanvas.width = viewport.width;
+    fullCanvas.height = viewport.height;
+    const fullCtx = fullCanvas.getContext("2d");
+    if (!fullCtx) continue;
+    await page.render({ canvasContext: fullCtx, viewport, canvas: fullCanvas }).promise;
 
-    await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-    const pngBlob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), "image/png")
-    );
-    if (pngBlob) {
-      out.push({ page: p, detectedQuestionNumber, pngBlob });
+    const footerCutoffY = Math.round(viewport.height * 0.93);
+
+    if (markers.length === 0) {
+      // Fallback: whole page with no detected Qxxx marker
+      const pngBlob = await new Promise<Blob | null>((resolve) =>
+        fullCanvas.toBlob((b) => resolve(b), "image/png")
+      );
+      if (pngBlob) {
+        out.push({ page: p, detectedQuestionNumber: null, pngBlob });
+      }
+      continue;
+    }
+
+    // Crop each diagram slice from its Qxxx heading down to just above the next Qyyy heading (or footer)
+    for (let i = 0; i < markers.length; i++) {
+      const startY = Math.max(0, Math.round(markers[i].canvasY));
+      const endY =
+        i + 1 < markers.length
+          ? Math.max(startY + 60, Math.round(markers[i + 1].canvasY - 12))
+          : Math.max(startY + 60, footerCutoffY);
+      const sliceHeight = Math.min(viewport.height - startY, endY - startY);
+      if (sliceHeight <= 20) continue;
+
+      const cropCanvas = document.createElement("canvas");
+      cropCanvas.width = viewport.width;
+      cropCanvas.height = sliceHeight;
+      const cropCtx = cropCanvas.getContext("2d");
+      if (!cropCtx) continue;
+
+      cropCtx.drawImage(
+        fullCanvas,
+        0,
+        startY,
+        viewport.width,
+        sliceHeight,
+        0,
+        0,
+        viewport.width,
+        sliceHeight
+      );
+
+      const pngBlob = await new Promise<Blob | null>((resolve) =>
+        cropCanvas.toBlob((b) => resolve(b), "image/png")
+      );
+      if (pngBlob) {
+        out.push({
+          page: p,
+          detectedQuestionNumber: markers[i].qNum,
+          pngBlob,
+        });
+      }
     }
   }
 
