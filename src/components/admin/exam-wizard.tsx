@@ -602,16 +602,21 @@ export function ExamCreationWizard({
     }
   }
 
-  async function handleParseAnswerKey() {
+  async function handleParseAnswerKey(
+    overrideRaw?: string,
+    overrideFormat?: "csv" | "json" | "text"
+  ) {
     setError(null);
+    const activeRaw = overrideRaw ?? keyRawInput;
+    const activeFormat = overrideFormat ?? keyFormat;
     const res = await fetch("/api/admin/parse-key", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        format: keyFormat,
-        rawContent: keyRawInput,
-        expectedQuestions: questions.map((q, idx) => ({
-          question_number: idx + 1,
+        format: activeFormat,
+        rawContent: activeRaw,
+        expectedQuestions: questions.map((q) => ({
+          question_number: q.question_number,
           question_type: q.question_type,
         })),
       }),
@@ -623,14 +628,14 @@ export function ExamCreationWizard({
     }
 
     // Automatic Gemini AI fallback when deterministic parser finds 0 entries
-    if ((data.entries ?? []).length === 0 && keyRawInput.trim().length > 0) {
+    if ((data.entries ?? []).length === 0 && activeRaw.trim().length > 0) {
       try {
         const aiRes = await fetch("/api/admin/ai-extract-pdf", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             mode: "answer_key",
-            rawText: keyRawInput,
+            rawText: activeRaw,
           }),
         });
         const aiData = await aiRes.json();
@@ -1661,16 +1666,27 @@ export function ExamCreationWizard({
                       onChange={async (ev) => {
                         const f = ev.target.files?.[0];
                         if (!f) return;
-                        if (f.type === "application/pdf") {
+                        if (
+                          f.type === "application/pdf" ||
+                          f.name.toLowerCase().endsWith(".pdf")
+                        ) {
                           const rep = await extractQuestionsFromPdfFile({ file: f });
+                          const extractedText = rep.raw_page_texts
+                            .map((p) => p.text)
+                            .join("\n");
                           setKeyFormat("text");
-                          setKeyRawInput(
-                            rep.raw_page_texts.map((p) => p.text).join("\n")
-                          );
+                          setKeyRawInput(extractedText);
+                          await handleParseAnswerKey(extractedText, "text");
                         } else {
-                          if (f.name.endsWith(".json")) setKeyFormat("json");
-                          else if (f.name.endsWith(".csv")) setKeyFormat("csv");
-                          setKeyRawInput(await f.text());
+                          const fmt = f.name.toLowerCase().endsWith(".json")
+                            ? "json"
+                            : f.name.toLowerCase().endsWith(".csv")
+                            ? "csv"
+                            : "text";
+                          const txt = await f.text();
+                          setKeyFormat(fmt);
+                          setKeyRawInput(txt);
+                          await handleParseAnswerKey(txt, fmt);
                         }
                       }}
                     />

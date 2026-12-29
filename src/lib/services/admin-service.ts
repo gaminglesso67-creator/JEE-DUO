@@ -248,8 +248,9 @@ export function parseAnswerKeyInput(params: {
     }
   } else {
     // Multi-stage deterministic PDF / plain-text answer-key parser
-    // Normalise Unicode minus signs and dashes, strip metadata lines
-    const normalizedText = params.rawContent
+    // Normalise Unicode minus signs and dashes, and stop before "Source appendix" / reference tables
+    const withoutAppendix = params.rawContent.split(/\bSource\s+appendix\b/i)[0] ?? params.rawContent;
+    const normalizedText = withoutAppendix
       .replace(/\u2212/g, "-")
       .replace(/[\u2013\u2014]/g, "-")
       .replace(/\r\n/g, "\n");
