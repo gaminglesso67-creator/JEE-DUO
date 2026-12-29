@@ -218,6 +218,30 @@ export async function redeemInvitationAndRegister(params: {
   const normalizedEmail = params.email.trim().toLowerCase();
 
   const createdUser = await withServiceTransaction(async (tx) => {
+    const adminEnvEmail = process.env.JEE_DUO_ADMIN_EMAIL?.trim().toLowerCase() ?? "";
+    const partnerEnvEmail = process.env.JEE_DUO_PARTNER_EMAIL?.trim().toLowerCase() ?? "";
+
+    // Keep allowed_invitations synced with configured Vercel env emails before lookup
+    if (adminEnvEmail && normalizedEmail === adminEnvEmail) {
+      await tx.query(
+        `INSERT INTO public.allowed_invitations (email, intended_display_name, student_slug, grant_admin)
+         VALUES ($1, 'Kunal Phogat', 'kunal', true)
+         ON CONFLICT (student_slug) DO UPDATE
+         SET email = EXCLUDED.email
+         WHERE public.allowed_invitations.redeemed_by IS NULL`,
+        [adminEnvEmail]
+      );
+    } else if (partnerEnvEmail && normalizedEmail === partnerEnvEmail) {
+      await tx.query(
+        `INSERT INTO public.allowed_invitations (email, intended_display_name, student_slug, grant_admin)
+         VALUES ($1, 'Vaishnavi Jawak', 'vaishnavi', false)
+         ON CONFLICT (student_slug) DO UPDATE
+         SET email = EXCLUDED.email
+         WHERE public.allowed_invitations.redeemed_by IS NULL`,
+        [partnerEnvEmail]
+      );
+    }
+
     const invRes = await tx.query<{
       id: string;
       email: string;
