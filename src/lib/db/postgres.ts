@@ -37,10 +37,12 @@ function getPgPool(): Pool | null {
     return null;
   }
   if (!globalThis.__jeeDuoPgPool) {
+    const isServerless = process.env.VERCEL === "1";
     globalThis.__jeeDuoPgPool = new Pool({
       connectionString: dbUrl,
-      max: 10,
-      idleTimeoutMillis: 30_000,
+      max: isServerless ? 2 : 10,
+      idleTimeoutMillis: isServerless ? 10_000 : 30_000,
+      connectionTimeoutMillis: 10_000,
     });
   }
   return globalThis.__jeeDuoPgPool;
