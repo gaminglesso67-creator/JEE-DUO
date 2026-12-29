@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseAnswerKeyInput } from "@/lib/services/admin-service";
+import { parseQuestionsFromPageTexts } from "@/lib/pdf/pdf-client";
 
 describe("JEE DUO — Multi-Format Answer Key Parser (Production Regression Suite)", () => {
   it("parses JEE DUO structured PDF table rows (single-line and multi-line cells)", () => {
@@ -102,5 +103,59 @@ Q021,NUM,24,4,-1`;
     });
     expect(res.entries).toHaveLength(75);
     expect(res.globalWarnings).toHaveLength(0);
+  });
+
+  it("extracts JEE DUO Practice A PDF format (Q001, A) B) C) D) with ideographic spaces, diagrams after options, and Section B numericals)", () => {
+    const pages = [
+      {
+        page: 1,
+        text: `JEE DUO · Practice A — Question Paper
+Physics · Section A — Choose one option
+Q001 A particle moving along x has acceleration a = 6t - 12 in SI units. Find the distance covered in the first 4 s.
+A) 20 m\u3000 B) 12 m\u3000 C) 16 m\u3000 D) 24 m`,
+      },
+      {
+        page: 2,
+        text: `Q009 An ideal gas is taken along the clockwise cycle shown. Find the net work by the gas.
+A) 4\u3000 B) 6\u3000 C) 2\u3000 D) 3
+P
+3P0 B
+ | \\
+P0 A <--- C
+ V0 4V0 V
+2 / 9`,
+      },
+      {
+        page: 3,
+        text: `Section B — Numerical answers
+Round the final result to the nearest integer. Round exact halves away from zero.
+Q021 An ideal gas initially at 8 bar and 140 C occupies 0.15 m3. Find the work done by the gas in kJ.
+3 / 9`,
+      },
+    ];
+
+    const extracted = parseQuestionsFromPageTexts(pages);
+    expect(extracted).toHaveLength(3);
+    expect(extracted[0]).toMatchObject({
+      question_number: 1,
+      subject_code: "physics",
+      question_type: "mcq",
+    });
+    expect(extracted[0].options.map((o) => o.option_text)).toEqual([
+      "20 m",
+      "12 m",
+      "16 m",
+      "24 m",
+    ]);
+    // Q009 diagram must be preserved in stem, NOT glued to Option D
+    expect(extracted[1].options[3].option_text).toBe("3");
+    expect(extracted[1].question_text).toContain("3P0 B");
+    expect(extracted[1].question_text).not.toContain("2 / 9");
+    // Q021 numerical must be detected cleanly without Section B header leakage
+    expect(extracted[2]).toMatchObject({
+      question_number: 21,
+      question_type: "numerical",
+      section: "B",
+    });
   });
 });

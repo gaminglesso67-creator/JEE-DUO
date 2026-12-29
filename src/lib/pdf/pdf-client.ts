@@ -228,7 +228,11 @@ export function parseQuestionsFromPageTexts(
 
   const flushDraft = () => {
     if (!activeDraft) return;
-    const block = activeDraft.buffer
+    // Clean page footers ("2 / 9") and ideographic spaces (\u3000) while preserving ASCII diagram lines
+    const rawLines = activeDraft.buffer.filter(
+      (l) => !/^\d+\s*\/\s*\d+$/.test(l.trim())
+    );
+    const block = rawLines
       .join("\n")
       .replace(/\[END_Q\d+\]/gi, "")
       .trim();
@@ -243,37 +247,72 @@ export function parseQuestionsFromPageTexts(
     }
     seenNumbers.add(activeDraft.num);
 
-    // Attempt to locate options (A)/(B)/(C)/(D), A)/B)/C)/D), A./B./C./D., or (1)/(2)/(3)/(4)
-    const optRegex =
-      /(?:^|\n|\s{2,})(?:\(([A-D1-4])\)|([A-D])[.)])\s+([\s\S]*?)(?=(?:\n|\s{2,})(?:\([A-D1-4]\)|[A-D][.)])\s+|$)/g;
+    // Check if there is a dedicated options line like: "A) 20 m　 B) 12 m　 C) 16 m　 D) 24 m"
+    // so any diagram appearing AFTER the options line is preserved cleanly in the question stem (not glued to Option D!)
     const foundOpts: Array<{
       option_label: "A" | "B" | "C" | "D";
       option_text: string;
     }> = [];
-    let firstOptIdx = -1;
-    let match: RegExpExecArray | null;
+    let stem = block;
 
-    while ((match = optRegex.exec(block)) !== null) {
-      if (firstOptIdx === -1) firstOptIdx = match.index;
-      const rawLabel = (match[1] ?? match[2] ?? "").toUpperCase();
-      const label = (
-        ["1", "2", "3", "4"].includes(rawLabel)
-          ? ["A", "B", "C", "D"][Number(rawLabel) - 1]
-          : rawLabel
-      ) as "A" | "B" | "C" | "D";
+    const optionLineIdx = rawLines.findIndex(
+      (l) =>
+        /(?:^|\s)(?:\(?A\)|A\.)\s+/.test(l) &&
+        /(?:\s|\u3000)(?:\(?B\)|B\.)\s+/.test(l)
+    );
 
-      if (!foundOpts.some((o) => o.option_label === label)) {
-        foundOpts.push({
-          option_label: label,
-          option_text: (match[3] ?? "").replace(/\s+/g, " ").trim(),
-        });
+    if (optionLineIdx >= 0) {
+      const optLine = rawLines[optionLineIdx].replace(/\u3000/g, "  ");
+      const inlineOptRegex =
+        /(?:^|\s{1,})(?:\(([A-D])\)|([A-D])[.)])\s+([\s\S]*?)(?=(?:\s{1,})(?:\([A-D]\)|[A-D][.)])\s+|$)/g;
+      let im: RegExpExecArray | null;
+      while ((im = inlineOptRegex.exec(optLine)) !== null) {
+        const lbl = (im[1] ?? im[2] ?? "").toUpperCase() as "A" | "B" | "C" | "D";
+        if (lbl && !foundOpts.some((o) => o.option_label === lbl)) {
+          foundOpts.push({
+            option_label: lbl,
+            option_text: (im[3] ?? "").trim(),
+          });
+        }
       }
-    }
+      const beforeLines = rawLines.slice(0, optionLineIdx);
+      const afterLines = rawLines.slice(optionLineIdx + 1);
+      const stemParts = [beforeLines.join("\n").trim()];
+      if (afterLines.length > 0) {
+        // Preserve schematic/ASCII diagram cleanly in a fenced code block
+        stemParts.push("```\n" + afterLines.join("\n") + "\n```");
+      }
+      stem = stemParts.filter(Boolean).join("\n\n");
+    } else {
+      // Fallback multi-line options (A)/(B)/(C)/(D), A)/B)/C)/D), A./B./C./D., or (1)/(2)/(3)/(4)
+      const normalizedBlock = block.replace(/\u3000/g, "  ");
+      const optRegex =
+        /(?:^|\n|\s{2,})(?:\(([A-D1-4])\)|([A-D])[.)])\s+([\s\S]*?)(?=(?:\n|\s{2,})(?:\([A-D1-4]\)|[A-D][.)])\s+|$)/g;
+      let firstOptIdx = -1;
+      let match: RegExpExecArray | null;
 
-    const stem =
-      firstOptIdx >= 0
-        ? block.slice(0, firstOptIdx).trim()
-        : block.trim();
+      while ((match = optRegex.exec(normalizedBlock)) !== null) {
+        if (firstOptIdx === -1) firstOptIdx = match.index;
+        const rawLabel = (match[1] ?? match[2] ?? "").toUpperCase();
+        const label = (
+          ["1", "2", "3", "4"].includes(rawLabel)
+            ? ["A", "B", "C", "D"][Number(rawLabel) - 1]
+            : rawLabel
+        ) as "A" | "B" | "C" | "D";
+
+        if (!foundOpts.some((o) => o.option_label === label)) {
+          foundOpts.push({
+            option_label: label,
+            option_text: (match[3] ?? "").replace(/\s+/g, " ").trim(),
+          });
+        }
+      }
+
+      stem =
+        firstOptIdx >= 0
+          ? normalizedBlock.slice(0, firstOptIdx).trim()
+          : normalizedBlock.trim();
+    }
 
     const isNumericalHint =
       activeDraft.explicitType === "numerical" ||
@@ -326,17 +365,29 @@ export function parseQuestionsFromPageTexts(
       const line = rawLine.trim();
       if (!line) continue;
 
-      if (/\bPHYSICS\b/i.test(line) && line.length < 45) {
+      // Skip page footers ("2 / 9") and Section B boilerplate headers so they never leak into questions
+      if (
+        /^\d+\s*\/\s*\d+$/.test(line) ||
+        /^Section\s+[AB]\s*[—–\-]/i.test(line) ||
+        /^Round the final result to the nearest integer/i.test(line)
+      ) {
+        continue;
+      }
+
+      if (/\bPHYSICS\b/i.test(line) && line.length < 55) {
+        flushDraft();
         currentSubject = "physics";
         subjectOffset = 0;
         seenInCurrentSubject.clear();
         continue;
-      } else if (/\bCHEMISTRY\b/i.test(line) && line.length < 45) {
+      } else if (/\bCHEMISTRY\b/i.test(line) && line.length < 55) {
+        flushDraft();
         currentSubject = "chemistry";
         subjectOffset = 25;
         seenInCurrentSubject.clear();
         continue;
-      } else if (/\bMATHEMATICS\b|\bMATHS\b/i.test(line) && line.length < 45) {
+      } else if (/\bMATHEMATICS\b|\bMATHS\b/i.test(line) && line.length < 55) {
+        flushDraft();
         currentSubject = "mathematics";
         subjectOffset = 50;
         seenInCurrentSubject.clear();
