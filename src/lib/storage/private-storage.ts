@@ -100,16 +100,36 @@ export async function uploadPrivateObject(params: {
         "SUPABASE_SERVICE_ROLE_KEY is required on the server for private storage uploads."
       );
     }
-    const { error } = await sb.storage
+    let { error } = await sb.storage
       .from(params.bucket)
       .upload(safePath, params.data, {
         contentType: params.mimeType,
         upsert: true,
       });
+
+    // Auto-provision private bucket on first upload if it does not exist yet
+    if (error && /not found|does not exist/i.test(error.message)) {
+      await sb.storage.createBucket(params.bucket, { public: false }).catch(() => {});
+      const retry = await sb.storage
+        .from(params.bucket)
+        .upload(safePath, params.data, {
+          contentType: params.mimeType,
+          upsert: true,
+        });
+      error = retry.error;
+    }
+
     if (error) {
       throw new Error(`Supabase Storage upload failed: ${error.message}`);
     }
     return { bucket: params.bucket, storagePath: safePath };
+  }
+
+  // Never attempt to write persistent files into Vercel's read-only /var/task filesystem
+  if (process.env.VERCEL === "1" || process.env.NODE_ENV === "production") {
+    throw new Error(
+      "Production storage is not configured. Set NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, and SUPABASE_SERVICE_ROLE_KEY in Vercel Environment Variables so PDFs and assets persist in Supabase Storage."
+    );
   }
 
   const baseDir = path.resolve(process.cwd(), getDataDir(), "storage", params.bucket);

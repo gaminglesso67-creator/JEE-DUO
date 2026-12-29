@@ -168,9 +168,16 @@ export function parseAnswerKeyInput(params: {
         : [];
 
       for (const item of arr) {
-        const qNum = Number(
-          item.question_number ?? item.q ?? item.number ?? NaN
-        );
+        const rawId =
+          item.question_number ??
+          item.question_id ??
+          item.q ??
+          item.number ??
+          NaN;
+        const qNum =
+          typeof rawId === "string"
+            ? Number(rawId.replace(/\D+/g, ""))
+            : Number(rawId);
         if (!Number.isInteger(qNum) || qNum < 1) {
           globalWarnings.push(
             `Skipped JSON entry with invalid question_number: ${JSON.stringify(item)}`
@@ -180,10 +187,13 @@ export function parseAnswerKeyInput(params: {
         const rawAns = Array.isArray(item.accepted_answers)
           ? item.accepted_answers.join("|")
           : String(item.answer ?? item.correct_answer ?? "");
+        const extId =
+          item.external_question_id ??
+          (typeof item.question_id === "string" ? item.question_id : undefined);
         const entry = normalizeEntry(
           qNum,
           rawAns,
-          item.external_question_id,
+          extId,
           item.dropped === true
         );
         if (typeof item.tolerance === "number" && item.tolerance > 0) {
@@ -199,37 +209,132 @@ export function parseAnswerKeyInput(params: {
     }
   } else if (params.format === "csv") {
     const lines = params.rawContent
+      .replace(/\u2212/g, "-")
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
+    let answerColIdx = 1;
+    let extColIdx = 2;
     for (let i = 0; i < lines.length; i++) {
       const cols = lines[i].split(",").map((c) => c.trim().replace(/^"|"$/g, ""));
       if (
         i === 0 &&
-        /question|q_no|qnum|number/i.test(cols[0] ?? "")
+        /question|q_no|qnum|number|id/i.test(cols[0] ?? "")
       ) {
+        // Detect standard 5-col JEE DUO CSV: question_id,type,correct_answer,marks,negative_marks
+        const ansIdx = cols.findIndex((c) =>
+          /^(correct_answer|answer|key|ans)$/i.test(c)
+        );
+        if (ansIdx >= 1) {
+          answerColIdx = ansIdx;
+          extColIdx = -1;
+        }
         continue; // Header row
       }
-      const qNum = Number((cols[0] ?? "").replace(/^Q/i, ""));
+      const rawIdCol = cols[0] ?? "";
+      const qNum = Number(rawIdCol.replace(/\D+/g, ""));
       if (!Number.isInteger(qNum) || qNum < 1) {
         globalWarnings.push(`Skipped unrecognized CSV row ${i + 1}: "${lines[i]}"`);
         continue;
       }
-      const ans = cols[1] ?? "";
-      const extId = cols[2] || undefined;
+      const ans = cols[answerColIdx] ?? "";
+      const extId =
+        extColIdx >= 0 && cols[extColIdx]
+          ? cols[extColIdx]
+          : /^Q\d+/i.test(rawIdCol)
+          ? rawIdCol.toUpperCase()
+          : undefined;
       entries.push(normalizeEntry(qNum, ans, extId));
     }
   } else {
-    // Free-form PDF / Answer Key text extraction: matches "1. (B)", "Q12: 24.5", "15 - Drop", etc.
-    const regex =
-      /(?:^|\s)(?:Q\.?\s*)?(\d{1,3})\s*[:.)\-–]\s*\(?([A-Da-d]|DROP|DROPPED|BONUS|[+-]?\d+(?:\.\d+)?(?:\s*\|\s*[A-Da-d0-9.+-]+)*)\)?(?=\s|$|,|;)/gi;
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(params.rawContent)) !== null) {
-      const qNum = Number(match[1]);
+    // Multi-stage deterministic PDF / plain-text answer-key parser
+    // Normalise Unicode minus signs and dashes, strip metadata lines
+    const normalizedText = params.rawContent
+      .replace(/\u2212/g, "-")
+      .replace(/[\u2013\u2014]/g, "-")
+      .replace(/\r\n/g, "\n");
+
+    const cleanOption = (raw: string) =>
+      raw
+        .trim()
+        .replace(/^option\s+/i, "")
+        .replace(/^\(([A-Da-d])\)$/, "$1")
+        .trim();
+
+    // Pass 1: Structured JEE DUO table rows (single-line or multi-line cells):
+    // e.g. "Q001 MCQ A 4 -1", "Q001\nMCQ\nA\n4\n-1", "Q021 NUM 24 4 -1", "Q001 A", "Q001: (A)"
+    const structuredTableRegex =
+      /(?:^|[\s\n])\[?(Q0*(\d{1,3}))\]?(?:\s*[:.\-]\s*|\s+)(?:(?:MCQ|NUM|NUMERICAL|INTEGER|SCQ)\s+)?(?:Option\s+)?\(?([A-Da-d]|DROP|DROPPED|BONUS|[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(?:\s*\|\s*[A-Da-d0-9.+-]+)*)\)?(?=\s|$|,|;)/gi;
+
+    let m: RegExpExecArray | null;
+    while ((m = structuredTableRegex.exec(normalizedText)) !== null) {
+      const extId = m[1].toUpperCase();
+      const qNum = Number(m[2]);
+      const ans = cleanOption(m[3]);
       if (qNum >= 1 && qNum <= 300) {
-        entries.push(normalizeEntry(qNum, match[2]));
+        entries.push(normalizeEntry(qNum, ans, extId));
       }
     }
+
+    // Pass 2: Subject-separated or general numbered lists ("1. A", "1 - B", "1-A, 2-B", "Question 1: 24")
+    if (entries.length === 0) {
+      const lines = normalizedText.split("\n");
+      let subjectOffset = 0;
+      const seenInSubject = new Set<number>();
+      let currentSubject: "physics" | "chemistry" | "mathematics" | null = null;
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        // Skip known document headings / metadata lines
+        if (
+          /^(JEE\s+DUO|ANSWER\s+KEY|Paper\s+ID|Version|Page\s+\d+|Question\s+ID|Total\s+Marks)/i.test(
+            line
+          )
+        ) {
+          continue;
+        }
+        if (/^Physics\b/i.test(line) && line.length < 30) {
+          currentSubject = "physics";
+          subjectOffset = 0;
+          seenInSubject.clear();
+          continue;
+        }
+        if (/^Chemistry\b/i.test(line) && line.length < 30) {
+          currentSubject = "chemistry";
+          subjectOffset = 25;
+          seenInSubject.clear();
+          continue;
+        }
+        if (/^Math(?:ematics)?\b/i.test(line) && line.length < 30) {
+          currentSubject = "mathematics";
+          subjectOffset = 50;
+          seenInSubject.clear();
+          continue;
+        }
+
+        const pairRegex =
+          /(?:^|[\s,;])(?:(?:Question|Q)\.?\s*(?:No\.?\s*)?|#)?(\d{1,3})\s*[:.)\-]\s*(?:Option\s+)?\(?([A-Da-d]|DROP|DROPPED|BONUS|[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(?:\s*\|\s*[A-Da-d0-9.+-]+)*)\)?(?=\s|$|,|;)/gi;
+        let pm: RegExpExecArray | null;
+        while ((pm = pairRegex.exec(line)) !== null) {
+          const rawNum = Number(pm[1]);
+          const ans = cleanOption(pm[2]);
+          if (rawNum >= 1 && rawNum <= 300) {
+            // Apply subject offset only when subject-relative numbering (1..25) restarts under Chemistry/Maths
+            const canonicalNum =
+              currentSubject &&
+              currentSubject !== "physics" &&
+              rawNum <= 25 &&
+              !seenInSubject.has(rawNum)
+                ? subjectOffset + rawNum
+                : rawNum;
+            seenInSubject.add(rawNum);
+            entries.push(normalizeEntry(canonicalNum, ans));
+          }
+        }
+      }
+    }
+
     if (entries.length === 0 && params.rawContent.trim().length > 0) {
       globalWarnings.push(
         "Could not automatically recognize question-answer pairs from raw text; please verify manually."

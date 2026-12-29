@@ -595,9 +595,18 @@ export function ExamCreationWizard({
       entryMap.set(Number(ent.question_number), ent);
     }
 
+    const mappedCount = (data.entries ?? []).length;
+    if (mappedCount === 0) {
+      setSuccessMsg(null);
+      setError(
+        "Answer-key extraction failed. No valid question-answer pairs were detected."
+      );
+      return;
+    }
+
     setQuestions((prev) =>
-      prev.map((q, idx) => {
-        const match = entryMap.get(idx + 1);
+      prev.map((q) => {
+        const match = entryMap.get(q.question_number);
         if (!match) return q;
         const warns = Array.isArray(match.warnings)
           ? (match.warnings as string[])
@@ -619,9 +628,21 @@ export function ExamCreationWizard({
         };
       })
     );
-    setSuccessMsg(
-      `Mapped ${data.entries?.length ?? 0} answer key entries. Review warnings before publishing.`
-    );
+
+    setError(null);
+    const totalExpected = questions.length;
+    if (totalExpected > 0 && mappedCount < totalExpected) {
+      const remaining = totalExpected - mappedCount;
+      setSuccessMsg(null);
+      setKeyWarnings((prev) => [
+        `${mappedCount} of ${totalExpected} answers mapped. ${remaining} require manual verification.`,
+        ...prev,
+      ]);
+    } else {
+      setSuccessMsg(
+        `${mappedCount} of ${Math.max(totalExpected, mappedCount)} answer keys mapped successfully.`
+      );
+    }
   }
 
   function updateQuestion(
