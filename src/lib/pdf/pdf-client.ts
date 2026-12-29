@@ -211,104 +211,116 @@ export function parseQuestionsFromPageTexts(
     return structuredResults.sort((a, b) => a.question_number - b.question_number);
   }
 
-  // Level 2: Ordinary JEE PDF boundary detection
+  // Level 2: Ordinary & JEE DUO PDF boundary detection (supports multi-page questions & all numbering formats)
   const results: ExtractedPdfQuestionDraft[] = [];
   let currentSubject: SubjectCode = "physics";
+  let subjectOffset = 0;
   const seenNumbers = new Set<number>();
+  const seenInCurrentSubject = new Set<number>();
+
+  let activeDraft: {
+    num: number;
+    subject: SubjectCode;
+    explicitType?: QuestionType;
+    page: number;
+    buffer: string[];
+  } | null = null;
+
+  const flushDraft = () => {
+    if (!activeDraft) return;
+    const block = activeDraft.buffer
+      .join("\n")
+      .replace(/\[END_Q\d+\]/gi, "")
+      .trim();
+    if (!block) {
+      activeDraft = null;
+      return;
+    }
+    const qWarnings: string[] = [];
+
+    if (seenNumbers.has(activeDraft.num)) {
+      qWarnings.push(`Duplicate Question #${activeDraft.num} detected in PDF`);
+    }
+    seenNumbers.add(activeDraft.num);
+
+    // Attempt to locate options (A)/(B)/(C)/(D), A)/B)/C)/D), A./B./C./D., or (1)/(2)/(3)/(4)
+    const optRegex =
+      /(?:^|\n|\s{2,})(?:\(([A-D1-4])\)|([A-D])[.)])\s+([\s\S]*?)(?=(?:\n|\s{2,})(?:\([A-D1-4]\)|[A-D][.)])\s+|$)/g;
+    const foundOpts: Array<{
+      option_label: "A" | "B" | "C" | "D";
+      option_text: string;
+    }> = [];
+    let firstOptIdx = -1;
+    let match: RegExpExecArray | null;
+
+    while ((match = optRegex.exec(block)) !== null) {
+      if (firstOptIdx === -1) firstOptIdx = match.index;
+      const rawLabel = (match[1] ?? match[2] ?? "").toUpperCase();
+      const label = (
+        ["1", "2", "3", "4"].includes(rawLabel)
+          ? ["A", "B", "C", "D"][Number(rawLabel) - 1]
+          : rawLabel
+      ) as "A" | "B" | "C" | "D";
+
+      if (!foundOpts.some((o) => o.option_label === label)) {
+        foundOpts.push({
+          option_label: label,
+          option_text: (match[3] ?? "").replace(/\s+/g, " ").trim(),
+        });
+      }
+    }
+
+    const stem =
+      firstOptIdx >= 0
+        ? block.slice(0, firstOptIdx).trim()
+        : block.trim();
+
+    const isNumericalHint =
+      activeDraft.explicitType === "numerical" ||
+      /numerical|integer|nearest integer|fill in the blank/i.test(block) ||
+      foundOpts.length === 0;
+
+    const qType: QuestionType =
+      activeDraft.explicitType ??
+      (foundOpts.length >= 2 ? "mcq" : isNumericalHint ? "numerical" : "mcq");
+
+    if (qType === "mcq" && foundOpts.length !== 4) {
+      qWarnings.push(
+        `Only ${foundOpts.length} of 4 MCQ options recognized; manual verification required.`
+      );
+    }
+    if (stem.length < 10) {
+      qWarnings.push("Question stem is very short or contains unextracted diagram/equation.");
+    }
+
+    const uncertain = qWarnings.length > 0 || stem.length < 15;
+
+    results.push({
+      question_number: activeDraft.num,
+      subject_code: activeDraft.subject,
+      question_type: qType,
+      section: qType === "numerical" ? "B" : "A",
+      question_text: stem,
+      options:
+        qType === "mcq"
+          ? (["A", "B", "C", "D"] as const).map((lbl) => ({
+              option_label: lbl,
+              option_text:
+                foundOpts.find((o) => o.option_label === lbl)?.option_text ?? "",
+            }))
+          : [],
+      pdf_page: activeDraft.page,
+      extraction_confidence: uncertain ? 0.55 : 0.88,
+      uncertain,
+      warnings: qWarnings,
+    });
+
+    activeDraft = null;
+  };
 
   for (const { page, text } of pages) {
     if (!text) continue;
     const lines = text.split(/\r?\n/);
-
-    let activeDraft: {
-      num: number;
-      subject: SubjectCode;
-      page: number;
-      buffer: string[];
-    } | null = null;
-
-    const flushDraft = () => {
-      if (!activeDraft) return;
-      const block = activeDraft.buffer.join("\n").trim();
-      const qWarnings: string[] = [];
-
-      if (seenNumbers.has(activeDraft.num)) {
-        qWarnings.push(`Duplicate Question #${activeDraft.num} detected in PDF`);
-      }
-      seenNumbers.add(activeDraft.num);
-
-      // Attempt to locate options (A)/(B)/(C)/(D) or (1)/(2)/(3)/(4)
-      const optRegex =
-        /(?:^|\n|\s{2,})\(([A-D1-4])\)\s*([\s\S]*?)(?=(?:\n|\s{2,})\([A-D1-4]\)\s|$)/g;
-      const foundOpts: Array<{
-        option_label: "A" | "B" | "C" | "D";
-        option_text: string;
-      }> = [];
-      let firstOptIdx = -1;
-      let match: RegExpExecArray | null;
-
-      while ((match = optRegex.exec(block)) !== null) {
-        if (firstOptIdx === -1) firstOptIdx = match.index;
-        const rawLabel = match[1].toUpperCase();
-        const label = (
-          ["1", "2", "3", "4"].includes(rawLabel)
-            ? ["A", "B", "C", "D"][Number(rawLabel) - 1]
-            : rawLabel
-        ) as "A" | "B" | "C" | "D";
-
-        if (!foundOpts.some((o) => o.option_label === label)) {
-          foundOpts.push({
-            option_label: label,
-            option_text: match[2].replace(/\s+/g, " ").trim(),
-          });
-        }
-      }
-
-      const stem =
-        firstOptIdx >= 0
-          ? block.slice(0, firstOptIdx).trim()
-          : block.trim();
-
-      const isNumericalHint =
-        /numerical|integer|nearest integer|fill in the blank/i.test(block) ||
-        foundOpts.length === 0;
-
-      const qType: QuestionType =
-        foundOpts.length >= 2 ? "mcq" : isNumericalHint ? "numerical" : "mcq";
-
-      if (qType === "mcq" && foundOpts.length !== 4) {
-        qWarnings.push(
-          `Only ${foundOpts.length} of 4 MCQ options recognized; manual verification required.`
-        );
-      }
-      if (stem.length < 10) {
-        qWarnings.push("Question stem is very short or contains unextracted diagram/equation.");
-      }
-
-      const uncertain = qWarnings.length > 0 || stem.length < 15;
-
-      results.push({
-        question_number: activeDraft.num,
-        subject_code: activeDraft.subject,
-        question_type: qType,
-        section: qType === "numerical" ? "B" : "A",
-        question_text: stem,
-        options:
-          qType === "mcq"
-            ? (["A", "B", "C", "D"] as const).map((lbl) => ({
-                option_label: lbl,
-                option_text:
-                  foundOpts.find((o) => o.option_label === lbl)?.option_text ?? "",
-              }))
-            : [],
-        pdf_page: activeDraft.page,
-        extraction_confidence: uncertain ? 0.55 : 0.88,
-        uncertain,
-        warnings: qWarnings,
-      });
-
-      activeDraft = null;
-    };
 
     for (const rawLine of lines) {
       const line = rawLine.trim();
@@ -316,22 +328,56 @@ export function parseQuestionsFromPageTexts(
 
       if (/\bPHYSICS\b/i.test(line) && line.length < 45) {
         currentSubject = "physics";
+        subjectOffset = 0;
+        seenInCurrentSubject.clear();
+        continue;
       } else if (/\bCHEMISTRY\b/i.test(line) && line.length < 45) {
         currentSubject = "chemistry";
+        subjectOffset = 25;
+        seenInCurrentSubject.clear();
+        continue;
       } else if (/\bMATHEMATICS\b|\bMATHS\b/i.test(line) && line.length < 45) {
         currentSubject = "mathematics";
+        subjectOffset = 50;
+        seenInCurrentSubject.clear();
+        continue;
       }
 
-      const qStart = line.match(/^(?:Q\.?\s*|Question\s+)?(\d{1,3})\s*[.)]\s+(.*)$/i);
+      // Match: [Q001] [MCQ], [Q001], Q001, Q.1, Q1:, Question 1, Question No. 1, 1., 1), (1)
+      const qStart =
+        line.match(
+          /^\[?Q\.?\s*0*(\d{1,3})\]?(?:\s*\[(MCQ|NUM|NUMERICAL|INTEGER)\])?(?:\s*[:.)\-–—]\s*|\s+|$)(.*)$/i
+        ) ??
+        line.match(
+          /^Question\s+(?:No\.?\s*)?0*(\d{1,3})(?:\s*\[(MCQ|NUM|NUMERICAL|INTEGER)\])?(?:\s*[:.)\-–—]\s*|\s+|$)(.*)$/i
+        ) ??
+        line.match(/^\(?(\d{1,3})[.)]\s+(.+)$/);
+
       if (qStart) {
-        const num = Number(qStart[1]);
-        if (num >= 1 && num <= 150) {
+        const rawNum = Number(qStart[1]);
+        const typeTag = qStart.length >= 4 ? qStart[2]?.toUpperCase() : undefined;
+        const remainder = (qStart.length >= 4 ? qStart[3] : qStart[2]) ?? "";
+        if (rawNum >= 1 && rawNum <= 150) {
           flushDraft();
+          const canonicalNum =
+            currentSubject !== "physics" &&
+            rawNum <= 25 &&
+            !seenInCurrentSubject.has(rawNum) &&
+            seenNumbers.has(rawNum)
+              ? subjectOffset + rawNum
+              : rawNum;
+          seenInCurrentSubject.add(rawNum);
           activeDraft = {
-            num,
+            num: canonicalNum,
             subject: currentSubject,
+            explicitType:
+              typeTag === "NUM" || typeTag === "NUMERICAL" || typeTag === "INTEGER"
+                ? "numerical"
+                : typeTag === "MCQ"
+                ? "mcq"
+                : undefined,
             page,
-            buffer: [qStart[2]],
+            buffer: remainder.trim() ? [remainder.trim()] : [],
           };
           continue;
         }
@@ -341,9 +387,9 @@ export function parseQuestionsFromPageTexts(
         activeDraft.buffer.push(line);
       }
     }
-
-    flushDraft();
   }
+
+  flushDraft();
 
   if (results.length === 0) {
     warnings.push(
