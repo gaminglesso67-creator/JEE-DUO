@@ -60,7 +60,39 @@ export interface StudentOverviewStats {
   assumed_candidate_population: number;
 }
 
+const analyticsCache = new Map<
+  string,
+  { expiresAt: number; promise: Promise<Awaited<ReturnType<typeof computeDashboardAndAnalyticsData>>> }
+>();
+const ANALYTICS_CACHE_TTL_MS = 20_000;
+
+export function invalidateAnalyticsCache(userId?: string): void {
+  if (userId) {
+    analyticsCache.delete(userId);
+  } else {
+    analyticsCache.clear();
+  }
+}
+
 export async function getDashboardAndAnalyticsData(viewerUserId: string) {
+  const now = Date.now();
+  const cached = analyticsCache.get(viewerUserId);
+  if (cached && cached.expiresAt > now) {
+    return cached.promise;
+  }
+
+  const promise = computeDashboardAndAnalyticsData(viewerUserId).catch((err) => {
+    analyticsCache.delete(viewerUserId);
+    throw err;
+  });
+  analyticsCache.set(viewerUserId, {
+    expiresAt: now + ANALYTICS_CACHE_TTL_MS,
+    promise,
+  });
+  return promise;
+}
+
+async function computeDashboardAndAnalyticsData(viewerUserId: string) {
   await reconcileExpiredAttemptsAndRooms();
 
   return withRlsTransaction(viewerUserId, async (tx) => {

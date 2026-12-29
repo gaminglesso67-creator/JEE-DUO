@@ -57,10 +57,25 @@ export async function clearSessionCookies(): Promise<void> {
   cookieStore.delete(SESSION_COOKIE_NAME);
 }
 
+const authUserCache = new Map<
+  string,
+  { expiresAt: number; user: AuthenticatedUser | null }
+>();
+const AUTH_CACHE_TTL_MS = 30_000;
+
+export function invalidateAuthUserCache(userId?: string): void {
+  if (userId) authUserCache.delete(userId);
+  else authUserCache.clear();
+}
+
 async function loadProfileWithRoles(
   tx: SqlClient,
   userId: string
 ): Promise<AuthenticatedUser | null> {
+  const cached = authUserCache.get(userId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.user;
+  }
   const profRes = await tx.query<{
     id: string;
     email: string;
@@ -89,7 +104,7 @@ async function loadProfileWithRoles(
   const roles = roleRes.rows.map((r) => r.role);
   if (roles.length === 0) return null;
 
-  return {
+  const resolved: AuthenticatedUser = {
     id: profile.id,
     email: profile.email,
     student_slug: profile.student_slug,
@@ -101,6 +116,11 @@ async function loadProfileWithRoles(
     roles,
     isAdmin: roles.includes("admin"),
   };
+  authUserCache.set(userId, {
+    expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
+    user: resolved,
+  });
+  return resolved;
 }
 
 export async function getAuthenticatedUser(): Promise<AuthenticatedUser | null> {
