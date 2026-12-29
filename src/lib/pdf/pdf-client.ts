@@ -450,3 +450,55 @@ export function parseQuestionsFromPageTexts(
 
   return results;
 }
+
+/**
+ * Renders every page of a Diagram PDF into a crisp PNG Blob and detects the
+ * question number on each page (e.g. "Q009", "Question 12") for automatic assignment.
+ */
+export async function renderDiagramPdfPages(file: File): Promise<
+  Array<{ page: number; detectedQuestionNumber: number | null; pngBlob: Blob }>
+> {
+  const pdfjs = await loadPdfJs();
+  const arrayBuffer = await file.arrayBuffer();
+  const doc = await pdfjs.getDocument({
+    data: new Uint8Array(arrayBuffer),
+    useWorkerFetch: false,
+    disableFontFace: true,
+  }).promise;
+
+  const out: Array<{
+    page: number;
+    detectedQuestionNumber: number | null;
+    pngBlob: Blob;
+  }> = [];
+
+  for (let p = 1; p <= doc.numPages; p++) {
+    const page = await doc.getPage(p);
+    const content = await page.getTextContent();
+    const pageText = (content.items as Array<{ str?: string }>)
+      .map((i) => i.str ?? "")
+      .join(" ");
+
+    const qMatch =
+      pageText.match(/\bQ\.?\s*0*(\d{1,3})\b/i) ??
+      pageText.match(/\bQuestion\s+(?:No\.?\s*)?0*(\d{1,3})\b/i);
+    const detectedQuestionNumber = qMatch ? Number(qMatch[1]) : null;
+
+    const viewport = page.getViewport({ scale: 2.0 });
+    const canvas = document.createElement("canvas");
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) continue;
+
+    await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+    const pngBlob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), "image/png")
+    );
+    if (pngBlob) {
+      out.push({ page: p, detectedQuestionNumber, pngBlob });
+    }
+  }
+
+  return out;
+}

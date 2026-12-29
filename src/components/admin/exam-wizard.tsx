@@ -33,7 +33,10 @@ import {
 } from "@/components/ui/primitives";
 import { MathText } from "@/components/ui/math-text";
 import { PdfPageViewer } from "@/components/pdf/pdf-viewer";
-import { extractQuestionsFromPdfFile } from "@/lib/pdf/pdf-client";
+import {
+  extractQuestionsFromPdfFile,
+  renderDiagramPdfPages,
+} from "@/lib/pdf/pdf-client";
 import {
   DEFAULT_JEE_MARKING_POLICY,
   type ChapterRecord,
@@ -189,7 +192,63 @@ export function ExamCreationWizard({
       const unmatched: string[] = [];
 
       for (const file of Array.from(files)) {
-        // Parse question number from filenames like Q009.png, q12_circuit.jpg, 35.webp, Question_41.svg
+        const isPdf =
+          file.type === "application/pdf" ||
+          file.name.toLowerCase().endsWith(".pdf");
+
+        if (isPdf) {
+          const baseName = file.name.replace(/\.[^.]+$/, "");
+          const fileMatch = baseName.match(
+            /(?:^|[^0-9])(?:q|question)?[_\-\s]*0*(\d{1,3})(?:[^0-9]|$)/i
+          );
+          const fallbackFileQNum = fileMatch ? Number(fileMatch[1]) : null;
+
+          const renderedPages = await renderDiagramPdfPages(file);
+          for (const rp of renderedPages) {
+            const qNum =
+              rp.detectedQuestionNumber ??
+              (renderedPages.length === 1 ? fallbackFileQNum : null);
+            if (!qNum || !Number.isInteger(qNum) || qNum < 1 || qNum > 150) {
+              unmatched.push(`${file.name} (Page ${rp.page})`);
+              continue;
+            }
+            const targetExists = questions.some((q) => q.question_number === qNum);
+            if (!targetExists) {
+              unmatched.push(`${file.name} p${rp.page} (Q${qNum} not in draft)`);
+              continue;
+            }
+            const pngFile = new File([rp.pngBlob], `Q${String(qNum).padStart(3, "0")}.png`, {
+              type: "image/png",
+            });
+            const form = new FormData();
+            form.append("file", pngFile);
+            form.append("bucket", "question-assets");
+            form.append("testVersionId", activeVerId);
+            form.append("fileType", "question_image");
+
+            const upRes = await fetch("/api/storage/upload", {
+              method: "POST",
+              body: form,
+            });
+            const upData = await upRes.json();
+            if (!upRes.ok) {
+              throw new Error(
+                upData.error || `Failed to upload diagram for Q${qNum}.`
+              );
+            }
+            setQuestions((prev) =>
+              prev.map((q) =>
+                q.question_number === qNum
+                  ? { ...q, image_path: upData.storagePath }
+                  : q
+              )
+            );
+            assigned.push(qNum);
+          }
+          continue;
+        }
+
+        // Parse question number from image filenames like Q009.png, q12_circuit.jpg, 35.webp, Question_41.svg
         const baseName = file.name.replace(/\.[^.]+$/, "");
         const match = baseName.match(
           /(?:^|[^0-9])(?:q|question)?[_\-\s]*0*(\d{1,3})(?:[^0-9]|$)/i
@@ -1474,11 +1533,11 @@ export function ExamCreationWizard({
                   <ImagePlus className="h-3.5 w-3.5" />
                   {bulkUploadingDiagrams
                     ? "Assigning Diagrams…"
-                    : "Upload Diagrams by Q# (Q009.png, 12.png…)"}
+                    : "Upload Diagrams (PDF or Images by Q#)"}
                   <input
                     type="file"
                     multiple
-                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml,application/pdf"
                     disabled={bulkUploadingDiagrams}
                     onChange={handleBulkDiagramUpload}
                     className="hidden"
