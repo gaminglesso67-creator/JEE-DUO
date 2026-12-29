@@ -226,7 +226,24 @@ export function PaperGeneratorClient() {
               <Label>Category</Label>
               <SelectField
                 value={category}
-                onChange={(e) => setCategory(e.target.value as TestCategory)}
+                onChange={(e) => {
+                  const nextCat = e.target.value as TestCategory;
+                  setCategory(nextCat);
+                  if (nextCat === "full_mock") {
+                    setQuestionCount(75);
+                    setMcqCount(60);
+                    setDurationMin(180);
+                    setSelectedSubjects(["physics", "chemistry", "mathematics"]);
+                  } else if (nextCat === "subject_test") {
+                    setQuestionCount(25);
+                    setMcqCount(20);
+                    setDurationMin(60);
+                  } else if (nextCat === "chapter_test") {
+                    setQuestionCount(15);
+                    setMcqCount(12);
+                    setDurationMin(35);
+                  }
+                }}
               >
                 <option value="full_mock">Full Syllabus Mock (75Q)</option>
                 <option value="subject_test">Subject Test</option>
