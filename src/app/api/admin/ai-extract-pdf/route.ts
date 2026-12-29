@@ -17,8 +17,9 @@ export async function POST(request: NextRequest) {
 
   try {
     const contentType = request.headers.get("content-type") ?? "";
-    let mode: "questions" | "answer_key" | "enrich_remaining" = "questions";
+    let mode: "questions" | "answer_key" | "enrich_remaining" | "detect_diagrams" = "questions";
     let pdfBase64: string | undefined;
+    let imageBase64: string | undefined;
     let rawText = "";
     let enrichItems: Array<{
       question_number: number;
@@ -48,8 +49,9 @@ export async function POST(request: NextRequest) {
       if (typeof txt === "string") rawText = txt;
     } else {
       const body = (await request.json().catch(() => null)) as {
-        mode?: "questions" | "answer_key" | "enrich_remaining";
+        mode?: "questions" | "answer_key" | "enrich_remaining" | "detect_diagrams";
         rawText?: string;
+        imageBase64?: string;
         items?: typeof enrichItems;
         chapters?: string[];
       } | null;
@@ -58,10 +60,50 @@ export async function POST(request: NextRequest) {
           ? "answer_key"
           : body?.mode === "enrich_remaining"
           ? "enrich_remaining"
+          : body?.mode === "detect_diagrams"
+          ? "detect_diagrams"
           : "questions";
       rawText = body?.rawText ?? "";
+      imageBase64 = body?.imageBase64;
       if (Array.isArray(body?.items)) enrichItems = body.items;
       if (Array.isArray(body?.chapters)) availableChapters = body.chapters;
+    }
+
+    if (mode === "detect_diagrams") {
+      if (!imageBase64) {
+        return NextResponse.json(
+          { error: "Provide imageBase64 for diagram detection." },
+          { status: 400 }
+        );
+      }
+      const detectPrompt = `Inspect this JEE Main diagram sheet page. Identify every question diagram on the page (labeled like Q009, Q012, Q035, Q041, Q060, etc.) and return its vertical bounding range as percentages of page height (0 to 100).
+Return STRICT JSON:
+{
+  "diagrams": [
+    { "question_number": 9, "y_start_pct": 12, "y_end_pct": 49 }
+  ]
+}`;
+      const aiRes = await callGeminiPdfWithFailover({
+        prompt: detectPrompt,
+        pdfBase64: imageBase64,
+        mimeType: "image/png",
+        model: "gemini-2.5-flash",
+      });
+      if (!aiRes.ok || !aiRes.text) {
+        return NextResponse.json(
+          { error: aiRes.error || "Gemini diagram detection failed." },
+          { status: 502 }
+        );
+      }
+      const cleaned = aiRes.text
+        .replace(/^```json\s*/i, "")
+        .replace(/^```\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .trim();
+      const parsed = JSON.parse(cleaned) as { diagrams?: unknown[] };
+      return NextResponse.json({
+        diagrams: Array.isArray(parsed.diagrams) ? parsed.diagrams : [],
+      });
     }
 
     if (mode === "enrich_remaining") {

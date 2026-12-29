@@ -180,6 +180,7 @@ export async function callGeminiWithFailover(params: {
 export async function callGeminiPdfWithFailover(params: {
   prompt: string;
   pdfBase64?: string;
+  mimeType?: string;
   model?: string;
 }): Promise<{
   ok: boolean;
@@ -219,7 +220,7 @@ export async function callGeminiPdfWithFailover(params: {
   if (params.pdfBase64) {
     parts.push({
       inlineData: {
-        mimeType: "application/pdf",
+        mimeType: params.mimeType ?? "application/pdf",
         data: params.pdfBase64,
       },
     });

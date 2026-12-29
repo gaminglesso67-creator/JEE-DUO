@@ -483,15 +483,36 @@ export async function renderDiagramPdfPages(file: File): Promise<
     const content = await page.getTextContent();
     const items = content.items as Array<{ str?: string; transform?: number[] }>;
 
+    // Group PDF.js text glyphs by horizontal line (handles split glyphs like "Q" + "009")
+    const sortedItems = items
+      .filter((it) => typeof it.str === "string" && it.str.trim().length > 0 && it.transform)
+      .map((it) => ({
+        str: it.str ?? "",
+        x: it.transform![4] ?? 0,
+        y: it.transform![5] ?? 0,
+      }))
+      .sort((a, b) => b.y - a.y || a.x - b.x);
+
+    const groupedLines: Array<{ y: number; text: string }> = [];
+    for (const it of sortedItems) {
+      const existing = groupedLines.find((gl) => Math.abs(gl.y - it.y) <= 6);
+      if (existing) {
+        existing.text += (existing.text.endsWith(" ") ? "" : " ") + it.str;
+      } else {
+        groupedLines.push({ y: it.y, text: it.str });
+      }
+    }
+
     // Locate all Qxxx headings on this page with their top-down canvas Y coordinate
-    const markers: Array<{ qNum: number; canvasY: number }> = [];
-    for (const it of items) {
-      const txt = (it.str ?? "").trim();
-      const m = txt.match(/^Q0*(\d{1,3})\b/i);
-      if (m && it.transform) {
+    let markers: Array<{ qNum: number; canvasY: number; endCanvasY?: number }> = [];
+    for (const gl of groupedLines) {
+      const compact = gl.text.replace(/\s+/g, " ").trim();
+      const m =
+        compact.match(/\bQ\s*0*(\d{1,3})\b/i) ??
+        compact.match(/\bQuestion\s+(?:No\.?\s*)?0*(\d{1,3})\b/i);
+      if (m) {
         const qNum = Number(m[1]);
-        const pdfY = it.transform[5] ?? 0;
-        const canvasY = Math.max(0, (pdfHeight - pdfY) * scale - 28);
+        const canvasY = Math.max(0, (pdfHeight - gl.y) * scale - 28);
         if (qNum >= 1 && qNum <= 150 && !markers.some((mk) => mk.qNum === qNum)) {
           markers.push({ qNum, canvasY });
         }
@@ -509,6 +530,38 @@ export async function renderDiagramPdfPages(file: File): Promise<
 
     const footerCutoffY = Math.round(viewport.height * 0.93);
 
+    // Automatic Gemini AI vision fallback if PDF text layer has no detectable Qxxx headings
+    if (markers.length === 0) {
+      try {
+        const dataUrl = fullCanvas.toDataURL("image/png");
+        const base64Png = dataUrl.split(",")[1] ?? "";
+        const aiRes = await fetch("/api/admin/ai-extract-pdf", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: "detect_diagrams",
+            imageBase64: base64Png,
+          }),
+        });
+        const aiData = await aiRes.json();
+        if (aiRes.ok && Array.isArray(aiData.diagrams) && aiData.diagrams.length > 0) {
+          markers = aiData.diagrams
+            .map((d: { question_number: number; y_start_pct: number; y_end_pct: number }) => ({
+              qNum: Number(d.question_number),
+              canvasY: Math.max(0, Math.round((Number(d.y_start_pct) / 100) * viewport.height)),
+              endCanvasY: Math.min(
+                viewport.height,
+                Math.round((Number(d.y_end_pct) / 100) * viewport.height)
+              ),
+            }))
+            .filter((mk: { qNum: number }) => Number.isInteger(mk.qNum) && mk.qNum >= 1 && mk.qNum <= 150)
+            .sort((a: { canvasY: number }, b: { canvasY: number }) => a.canvasY - b.canvasY);
+        }
+      } catch {
+        // Fall through to whole-page fallback
+      }
+    }
+
     if (markers.length === 0) {
       // Fallback: whole page with no detected Qxxx marker
       const pngBlob = await new Promise<Blob | null>((resolve) =>
@@ -524,9 +577,10 @@ export async function renderDiagramPdfPages(file: File): Promise<
     for (let i = 0; i < markers.length; i++) {
       const startY = Math.max(0, Math.round(markers[i].canvasY));
       const endY =
-        i + 1 < markers.length
+        markers[i].endCanvasY ??
+        (i + 1 < markers.length
           ? Math.max(startY + 60, Math.round(markers[i + 1].canvasY - 12))
-          : Math.max(startY + 60, footerCutoffY);
+          : Math.max(startY + 60, footerCutoffY));
       const sliceHeight = Math.min(viewport.height - startY, endY - startY);
       if (sliceHeight <= 20) continue;
 
