@@ -111,6 +111,13 @@ export function AppShell({
   );
 
   React.useEffect(() => {
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      document.documentElement.scrollTop = 0;
+    }
+  }, [pathname]);
+
+  React.useEffect(() => {
     const onUnreadUpdate = (event: Event) => {
       const detail = (event as CustomEvent<{ count?: number }>).detail;
       if (typeof detail?.count === "number") {
