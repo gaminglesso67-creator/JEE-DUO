@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Bell, CheckCheck, Mail, Smartphone } from "lucide-react";
+import { Bell, CheckCheck, Mail, Smartphone, Trash2 } from "lucide-react";
 import {
   Badge,
   Button,
@@ -134,6 +134,27 @@ export default function NotificationsPage() {
       body: JSON.stringify({ notification_id: id }),
     });
     await load();
+    router.refresh();
+  }
+
+  async function deleteOneNotification(id: string) {
+    await fetch(`/api/notifications?id=${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    setNotifications((prev) => prev.filter((n) => String(n.id) !== id));
+    router.refresh();
+  }
+
+  async function clearAllNotifications() {
+    if (!window.confirm("Delete all notifications?")) return;
+    await fetch("/api/notifications?all=true", { method: "DELETE" });
+    setNotifications([]);
+    setUnreadCount(0);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("jeeduo:unread-notifications", { detail: { count: 0 } })
+      );
+    }
     router.refresh();
   }
 
@@ -292,8 +313,20 @@ export default function NotificationsPage() {
 
       {/* Notification Feed */}
       <Card>
-        <CardHeader>
+        <CardHeader className="flex flex-row items-center justify-between gap-2">
           <CardTitle>Activity Feed ({notifications.length})</CardTitle>
+          {notifications.length > 0 ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="text-error hover:text-error hover:bg-error/10"
+              onClick={() => void clearAllNotifications()}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Clear All
+            </Button>
+          ) : null}
         </CardHeader>
         <CardContent className="space-y-2.5">
           {notifications.length === 0 ? (
@@ -351,6 +384,17 @@ export default function NotificationsPage() {
                         Mark Read
                       </Button>
                     ) : null}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className="text-error hover:text-error hover:bg-error/10"
+                      onClick={() => void deleteOneNotification(id)}
+                      aria-label="Delete notification"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete
+                    </Button>
                   </div>
                 </div>
               );
