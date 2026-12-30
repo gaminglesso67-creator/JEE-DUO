@@ -63,6 +63,22 @@ export default function SharedRoomsPage() {
     return () => clearTimeout(handle);
   }, [load]);
 
+  // Real-time background refresh (4s interval while tab is visible) so new partner rooms appear automatically
+  React.useEffect(() => {
+    const timer = setInterval(async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      try {
+        const res = await fetch("/api/rooms", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data.rooms)) setRooms(data.rooms);
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 4000);
+    return () => clearInterval(timer);
+  }, []);
+
   async function handleCreateRoom(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedTestId) return;

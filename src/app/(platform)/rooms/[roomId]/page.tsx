@@ -67,7 +67,7 @@ export default function SharedRoomLobbyPage() {
     try {
       const [profRes, roomRes] = await Promise.all([
         fetch("/api/profile"),
-        fetch(`/api/rooms/${roomId}`),
+        fetch(`/api/rooms/${roomId}`, { cache: "no-store" }),
       ]);
       const profData = await profRes.json();
       const roomData = await roomRes.json();
@@ -96,6 +96,24 @@ export default function SharedRoomLobbyPage() {
     const handle = setTimeout(() => void loadRoom(), 0);
     return () => clearTimeout(handle);
   }, [loadRoom]);
+
+  // Real-time cross-instance lobby sync (2s interval while tab is visible) so partner join/ready/countdown updates without refreshing
+  React.useEffect(() => {
+    const timer = setInterval(async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      try {
+        const res = await fetch(`/api/rooms/${roomId}`, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.room) setRoom(data.room);
+        if (Array.isArray(data.participants)) setParticipants(data.participants);
+        if (Array.isArray(data.expected_roster)) setRoster(data.expected_roster);
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [roomId]);
 
   // Auto-join room when visiting lobby while waiting/ready if not yet joined
   const autoJoinedRef = React.useRef(false);
