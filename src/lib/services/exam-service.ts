@@ -1697,7 +1697,7 @@ export async function getSharedRoomDetails(params: {
 }) {
   await reconcileExpiredAttemptsAndRooms();
 
-  return withRlsTransaction(params.userId, async (tx) => {
+  return withServiceTransaction(async (tx) => {
     const roomRes = await tx.query<{
       id: string;
       room_code: string;
