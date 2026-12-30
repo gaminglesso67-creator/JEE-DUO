@@ -92,6 +92,34 @@ export function AppShell({
   const { resolvedTheme, setTheme } = useTheme();
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
+  const [partnerPresence, setPartnerPresence] = React.useState<{
+    display_name: string;
+    student_slug: string | null;
+    is_online: boolean;
+  } | null>(null);
+
+  React.useEffect(() => {
+    let active = true;
+    const ping = async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      try {
+        const res = await fetch("/api/presence", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (active && data.partner) {
+          setPartnerPresence(data.partner);
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    };
+    void ping();
+    const interval = setInterval(() => void ping(), 45_000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, []);
   const [unreadDelta, setUnreadDelta] = React.useState(0);
   const [unreadOverride, setUnreadOverride] = React.useState<number | null>(
     null
@@ -341,6 +369,38 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5">
+            {/* Live Partner Online Status */}
+            {partnerPresence ? (
+              <Badge
+                variant="outline"
+                title={
+                  partnerPresence.is_online
+                    ? `${partnerPresence.display_name} is currently online`
+                    : `${partnerPresence.display_name} is currently offline`
+                }
+                className="inline-flex items-center gap-1.5"
+              >
+                <span
+                  className={cn(
+                    "h-2 w-2 rounded-full",
+                    partnerPresence.is_online ? "bg-success" : "bg-zinc-500"
+                  )}
+                />
+                <span>
+                  {partnerPresence.display_name.split(" ")[0]}:{" "}
+                  <strong
+                    className={
+                      partnerPresence.is_online
+                        ? "text-success"
+                        : "text-secondary"
+                    }
+                  >
+                    {partnerPresence.is_online ? "Online" : "Offline"}
+                  </strong>
+                </span>
+              </Badge>
+            ) : null}
+
             {/* Configurable JEE Countdown Indicator */}
             <Badge
               variant="outline"

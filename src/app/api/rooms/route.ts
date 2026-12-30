@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { getAuthenticatedUser } from "@/lib/auth/session";
-import { withRlsTransaction } from "@/lib/db/postgres";
+import { withServiceTransaction } from "@/lib/db/postgres";
 import {
   createSharedExamRoom,
   joinSharedExamRoom,
@@ -16,7 +16,9 @@ export async function GET() {
 
   await reconcileExpiredAttemptsAndRooms();
 
-  const rooms = await withRlsTransaction(user.id, async (tx) => {
+  // Both Kunal and Vaishnavi are authorised members of the private 2-student platform;
+  // use service transaction so a waiting room created by one partner is immediately visible to the other.
+  const rooms = await withServiceTransaction(async (tx) => {
     const res = await tx.query(
       `SELECT er.id,
               er.room_code,

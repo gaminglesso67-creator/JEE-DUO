@@ -1563,7 +1563,7 @@ export async function joinSharedExamRoom(params: {
 }): Promise<{ roomId: string }> {
   await reconcileExpiredAttemptsAndRooms();
 
-  const joined = await withRlsTransaction(params.userId, async (tx) => {
+  const joined = await withServiceTransaction(async (tx) => {
     const isUuid =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
         params.roomIdOrCode.trim()
