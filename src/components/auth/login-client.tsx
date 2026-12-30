@@ -4,6 +4,8 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import {
   CheckCircle2,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   ShieldCheck,
@@ -47,6 +49,7 @@ export function LoginClient({
 
   const [email, setEmail] = React.useState(roster[0]?.email ?? "");
   const [password, setPassword] = React.useState("");
+  const [showPassword, setShowPassword] = React.useState(false);
   const [displayName, setDisplayName] = React.useState("");
   const [recoveryToken, setRecoveryToken] = React.useState("");
   const [newPassword, setNewPassword] = React.useState("");
@@ -374,17 +377,32 @@ export function LoginClient({
                   </div>
                   <div>
                     <Label htmlFor="signin-password">Password</Label>
-                    <Input
-                      id="signin-password"
-                      data-testid="signin-password"
-                      type="password"
-                      autoComplete="current-password"
-                      required
-                      minLength={8}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Minimum 8 characters"
-                    />
+                    <div className="relative">
+                      <Input
+                        id="signin-password"
+                        data-testid="signin-password"
+                        type={showPassword ? "text" : "password"}
+                        autoComplete="current-password"
+                        required
+                        minLength={8}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Minimum 8 characters"
+                        className="pr-10"
+                      />
+                      <button
+                        type="button"
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        onClick={() => setShowPassword((v) => !v)}
+                        className="absolute inset-y-0 right-0 px-3 flex items-center text-secondary hover:text-foreground cursor-pointer"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
                   </div>
                   <Button
                     type="submit"
