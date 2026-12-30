@@ -1529,16 +1529,29 @@ export async function createSharedExamRoom(params: {
         {
           userId: partnerRes.rows[0].id,
           type: "room_invitation",
-          title: "Shared Examination Room Invitation",
+          title: `IMPORTANT: Shared Room Invite (Lobby ${roomCode})`,
           message: `${
             creatorRes.rows[0]?.display_name ?? "Your partner"
-          } invited you to take "${test.title}" together (Room ${roomCode}).`,
+          } created a shared examination room for "${test.title}". Lobby ID: ${roomCode}. Join now at /rooms/${roomId}`,
           targetUrl: `/rooms/${roomId}`,
           dedupeKey: `room-invite:${roomId}:${partnerRes.rows[0].id}`,
         },
         tx
       );
     }
+
+    // Post an Important Broadcast announcement with the Lobby ID so it appears prominently on Dashboard & Announcements
+    await tx.query(
+      `INSERT INTO public.announcements (title, body, priority, is_pinned, created_by)
+       VALUES ($1, $2, 'important', true, $3)`,
+      [
+        `Shared Room Created — Lobby ID: ${roomCode}`,
+        `${
+          creatorRes.rows[0]?.display_name ?? "A student"
+        } opened a shared examination lobby for "${test.title}". Use Lobby ID ${roomCode} (or open /rooms/${roomId}) to join and mark Ready.`,
+        params.creatorUserId,
+      ]
+    );
 
     return { roomId, roomCode };
   });
