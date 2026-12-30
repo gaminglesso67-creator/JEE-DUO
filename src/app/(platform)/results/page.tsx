@@ -169,13 +169,11 @@ export default async function ResultsIndexPage() {
                         {released ? "Full Report" : "Check Status"}
                       </Link>
                     </Button>
-                    {user.isAdmin ? (
-                      <DeleteRecordButton
-                        endpoint={`/api/admin/attempts/${r.attempt_id}`}
-                        confirmMessage={`Remove Attempt #${r.attempt_number} of "${r.test_title}" from results history? This cannot be undone.`}
-                        label="Remove"
-                      />
-                    ) : null}
+                    <DeleteRecordButton
+                      endpoint={`/api/admin/attempts/${r.attempt_id}`}
+                      confirmMessage={`Remove Attempt #${r.attempt_number} of "${r.test_title}" from your results history? This cannot be undone.`}
+                      label="Remove"
+                    />
                   </div>
                 </CardContent>
               </Card>

@@ -11,20 +11,20 @@ export async function DELETE(
   if (!user) {
     return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
   }
-  if (!user.isAdmin) {
-    return NextResponse.json(
-      { error: "FORBIDDEN: Administrator privileges required." },
-      { status: 403 }
-    );
-  }
 
   const { attemptId } = await context.params;
 
   const deleted = await withServiceTransaction(async (tx) => {
-    const res = await tx.query<{ id: string }>(
-      `DELETE FROM public.attempts WHERE id = $1 RETURNING id`,
-      [attemptId]
-    );
+    // Admins can delete any attempt; students can delete ONLY their own attempt records
+    const res = user.isAdmin
+      ? await tx.query<{ id: string }>(
+          `DELETE FROM public.attempts WHERE id = $1 RETURNING id`,
+          [attemptId]
+        )
+      : await tx.query<{ id: string }>(
+          `DELETE FROM public.attempts WHERE id = $1 AND user_id = $2 RETURNING id`,
+          [attemptId, user.id]
+        );
     return res.rows[0] ?? null;
   });
 
