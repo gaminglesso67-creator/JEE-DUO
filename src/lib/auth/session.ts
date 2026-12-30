@@ -406,24 +406,30 @@ export async function signInWithEmailPassword(params: {
 
   if (isSupabaseCloudConfigured()) {
     const sb = await createSupabaseServerClient();
-    if (!sb) throw new Error("Supabase server client unavailable.");
-    const { data, error } = await sb.auth.signInWithPassword({
-      email: normalizedEmail,
-      password: params.password,
-    });
-    if (error || !data.user) {
-      throw new Error("INVALID_CREDENTIALS: Invalid email or password.");
+    if (sb) {
+      const { data, error } = await sb.auth.signInWithPassword({
+        email: normalizedEmail,
+        password: params.password,
+      });
+      if (!error && data.user) {
+        const user = await withServiceTransaction((tx) =>
+          loadProfileWithRoles(tx, data.user.id)
+        );
+        if (!user) {
+          await sb.auth.signOut();
+          throw new Error(
+            "FORBIDDEN: Account is not authorised on this private JEE DUO platform."
+          );
+        }
+        await issueLocalSessionCookie({
+          userId: user.id,
+          email: user.email,
+          isAdmin: user.isAdmin,
+        });
+        return user;
+      }
     }
-    const user = await withServiceTransaction((tx) =>
-      loadProfileWithRoles(tx, data.user.id)
-    );
-    if (!user) {
-      await sb.auth.signOut();
-      throw new Error(
-        "FORBIDDEN: Account is not authorised on this private JEE DUO platform."
-      );
-    }
-    return user;
+    // Fall through to scrypt verification for accounts activated prior to Supabase Auth key setup
   }
 
   const user = await withServiceTransaction(async (tx) => {
