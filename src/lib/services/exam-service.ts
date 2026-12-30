@@ -1541,17 +1541,22 @@ export async function createSharedExamRoom(params: {
     }
 
     // Post an Important Broadcast announcement with the Lobby ID so it appears prominently on Dashboard & Announcements
-    await tx.query(
-      `INSERT INTO public.announcements (title, body, priority, is_pinned, created_by)
-       VALUES ($1, $2, 'important', true, $3)`,
-      [
-        `Shared Room Created — Lobby ID: ${roomCode}`,
-        `${
-          creatorRes.rows[0]?.display_name ?? "A student"
-        } opened a shared examination lobby for "${test.title}". Use Lobby ID ${roomCode} (or open /rooms/${roomId}) to join and mark Ready.`,
-        params.creatorUserId,
-      ]
-    );
+    try {
+      await tx.query(
+        `INSERT INTO public.announcements (title, content, priority, related_test_id, created_by)
+         VALUES ($1, $2, 'important', $3, $4)`,
+        [
+          `Shared Room Created — Lobby ID: ${roomCode}`,
+          `${
+            creatorRes.rows[0]?.display_name ?? "A student"
+          } opened a shared examination lobby for "${test.title}". Use Lobby ID ${roomCode} (or open /rooms/${roomId}) to join and mark Ready.`,
+          params.testId,
+          params.creatorUserId,
+        ]
+      );
+    } catch {
+      // Never block room creation if broadcast insert fails
+    }
 
     return { roomId, roomCode };
   });
