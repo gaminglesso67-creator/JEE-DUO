@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, Eye, Play, RefreshCcw } from "lucide-react";
+import { CheckCircle2, Eye, Play, RefreshCcw, Trash2 } from "lucide-react";
 import {
   Badge,
   Button,
@@ -111,6 +111,30 @@ export default function RevisionPage() {
         advance_revision_stage: outcome === "advance",
       }),
     });
+    setRevealAnswer(false);
+    setCurrentIdx(0);
+    await load();
+  }
+
+  async function deleteRevisionLog(id: string) {
+    if (!window.confirm("Remove this question from your revision logs?")) return;
+    await fetch(`/api/mistakes?id=${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    setRevealAnswer(false);
+    setCurrentIdx(0);
+    await load();
+  }
+
+  async function clearAllRevisionLogs() {
+    if (
+      !window.confirm(
+        "Delete ALL of your revision & mistake logs? This cannot be undone."
+      )
+    ) {
+      return;
+    }
+    await fetch("/api/mistakes?all=true", { method: "DELETE" });
     setRevealAnswer(false);
     setCurrentIdx(0);
     await load();
@@ -320,6 +344,26 @@ export default function RevisionPage() {
                   >
                     <CheckCircle2 className="h-4 w-4" />
                     Mark Mastered
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="text-error hover:text-error hover:bg-error/10"
+                    onClick={() => void deleteRevisionLog(String(activeItem.id))}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    Delete Log
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="text-error hover:text-error hover:bg-error/10"
+                    onClick={() => void clearAllRevisionLogs()}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    Clear All Logs
                   </Button>
                 </div>
               </div>

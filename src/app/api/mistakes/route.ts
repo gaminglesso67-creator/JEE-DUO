@@ -159,3 +159,37 @@ export async function PATCH(request: NextRequest) {
 
   return NextResponse.json({ note: updated });
 }
+
+export async function DELETE(request: NextRequest) {
+  const user = await getAuthenticatedUser();
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
+  }
+
+  const id = request.nextUrl.searchParams.get("id");
+  const deleteAll = request.nextUrl.searchParams.get("all") === "true";
+
+  if (!id && !deleteAll) {
+    return NextResponse.json(
+      { error: "Provide id or all=true to delete revision logs." },
+      { status: 400 }
+    );
+  }
+
+  const deletedCount = await withRlsTransaction(user.id, async (tx) => {
+    if (deleteAll) {
+      const res = await tx.query(
+        `DELETE FROM public.mistake_notes WHERE user_id = $1`,
+        [user.id]
+      );
+      return res.rowCount;
+    }
+    const res = await tx.query(
+      `DELETE FROM public.mistake_notes WHERE id = $1 AND user_id = $2`,
+      [id, user.id]
+    );
+    return res.rowCount;
+  });
+
+  return NextResponse.json({ deleted: true, count: deletedCount });
+}
