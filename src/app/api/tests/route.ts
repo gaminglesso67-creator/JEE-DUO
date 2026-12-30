@@ -4,6 +4,13 @@ import { withRlsTransaction } from "@/lib/db/postgres";
 import { shouldSeedDevFixtures } from "@/lib/env";
 import { reconcileExpiredAttemptsAndRooms } from "@/lib/services/exam-service";
 
+let syllabusCache: {
+  expiresAt: number;
+  subjects: unknown[];
+  chapters: unknown[];
+} | null = null;
+const SYLLABUS_TTL_MS = 10 * 60_000;
+
 export async function GET() {
   const user = await getAuthenticatedUser();
   if (!user) {
@@ -16,14 +23,30 @@ export async function GET() {
     const hideDevFixtures =
       process.env.NODE_ENV === "production" && !shouldSeedDevFixtures();
 
-    const subjects = await tx.query(
-      `SELECT id, code, name, display_order FROM public.subjects ORDER BY display_order ASC`
-    );
-    const chapters = await tx.query(
-      `SELECT id, subject_id, name, syllabus_unit, display_order
-       FROM public.chapters
-       ORDER BY display_order ASC`
-    );
+    let subjects: { rows: unknown[] };
+    let chapters: { rows: unknown[] };
+    if (syllabusCache && syllabusCache.expiresAt > Date.now()) {
+      subjects = { rows: syllabusCache.subjects };
+      chapters = { rows: syllabusCache.chapters };
+    } else {
+      const [sRes, cRes] = await Promise.all([
+        tx.query(
+          `SELECT id, code, name, display_order FROM public.subjects ORDER BY display_order ASC`
+        ),
+        tx.query(
+          `SELECT id, subject_id, name, syllabus_unit, display_order
+           FROM public.chapters
+           ORDER BY display_order ASC`
+        ),
+      ]);
+      subjects = sRes;
+      chapters = cRes;
+      syllabusCache = {
+        expiresAt: Date.now() + SYLLABUS_TTL_MS,
+        subjects: sRes.rows,
+        chapters: cRes.rows,
+      };
+    }
 
     const testsRes = await tx.query<{
       id: string;
