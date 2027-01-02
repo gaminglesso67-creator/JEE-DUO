@@ -2375,7 +2375,7 @@ export function ExamCreationWizard({
             {questions.length === 0 ? (
               <p className="text-xs text-secondary">Add questions first.</p>
             ) : (
-              questions.slice(0, 30).map((q, idx) => (
+              questions.map((q, idx) => (
                 <div
                   key={idx}
                   className="p-3.5 rounded-xl border border-border bg-elevated/30 space-y-2"
