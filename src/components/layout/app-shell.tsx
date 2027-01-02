@@ -96,7 +96,28 @@ export function AppShell({
     display_name: string;
     student_slug: string | null;
     is_online: boolean;
+    updated_at?: string | null;
   } | null>(null);
+
+  const formatLastSeen = (iso?: string | null): string => {
+    if (!iso) return "Offline";
+    const diffSec = Math.max(
+      0,
+      Math.floor((Date.now() - new Date(iso).getTime()) / 1000)
+    );
+    if (diffSec < 60) return "Just now";
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h ago`;
+    const diffDay = Math.floor(diffHr / 24);
+    if (diffDay < 7) return `${diffDay}d ago`;
+    return new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "short",
+    }).format(new Date(iso));
+  };
 
   React.useEffect(() => {
     let active = true;
@@ -369,13 +390,25 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5">
-            {/* Live Partner Online Status */}
+            {/* Live Partner Online & Last Seen Status */}
             {partnerPresence ? (
               <Badge
                 variant="outline"
                 title={
                   partnerPresence.is_online
                     ? `${partnerPresence.display_name} is currently online`
+                    : partnerPresence.updated_at
+                    ? `${partnerPresence.display_name} was last seen ${new Intl.DateTimeFormat(
+                        "en-IN",
+                        {
+                          timeZone: "Asia/Kolkata",
+                          day: "2-digit",
+                          month: "short",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          hour12: true,
+                        }
+                      ).format(new Date(partnerPresence.updated_at))} IST`
                     : `${partnerPresence.display_name} is currently offline`
                 }
                 className="inline-flex items-center gap-1.5"
@@ -395,7 +428,9 @@ export function AppShell({
                         : "text-secondary"
                     }
                   >
-                    {partnerPresence.is_online ? "Online" : "Offline"}
+                    {partnerPresence.is_online
+                      ? "Online"
+                      : `Last seen ${formatLastSeen(partnerPresence.updated_at)}`}
                   </strong>
                 </span>
               </Badge>
