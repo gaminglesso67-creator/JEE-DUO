@@ -167,6 +167,98 @@ export function ExamCreationWizard({
   const [correctionReason, setCorrectionReason] = React.useState("");
   const [aiEnriching, setAiEnriching] = React.useState(false);
   const [bulkUploadingDiagrams, setBulkUploadingDiagrams] = React.useState(false);
+  const [uploadingSolutionPdf, setUploadingSolutionPdf] = React.useState(false);
+
+  async function handleSolutionPdfUpload(
+    e: React.ChangeEvent<HTMLInputElement>
+  ) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingSolutionPdf(true);
+    setError(null);
+    setSuccessMsg(null);
+
+    try {
+      let activeVerId = versionId;
+      if (!activeVerId) {
+        const saved = await saveDraftToServer();
+        activeVerId = saved?.savedVersionId ?? undefined;
+      }
+      if (!activeVerId) {
+        setError("Save the draft first before uploading a Solution PDF.");
+        return;
+      }
+
+      // 1. Upload Solution PDF to private Supabase Storage bucket
+      const form = new FormData();
+      form.append("file", file);
+      form.append("bucket", "solutions");
+      form.append("testVersionId", activeVerId);
+      form.append("fileType", "solution_pdf");
+
+      const upRes = await fetch("/api/storage/upload", {
+        method: "POST",
+        body: form,
+      });
+      const upData = await upRes.json();
+      if (!upRes.ok) {
+        throw new Error(upData.error || "Failed to upload Solution PDF.");
+      }
+
+      // 2. Extract per-question solutions (Q001..Q075) from the PDF text
+      const rep = await extractQuestionsFromPdfFile({ file });
+      const fullText = rep.raw_page_texts.map((p) => p.text).join("\n");
+      const lines = fullText.split(/\r?\n/);
+
+      const solMap = new Map<number, string[]>();
+      let activeQ: number | null = null;
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line || /^\d+\s*\/\s*\d+$/.test(line)) continue;
+        const m =
+          line.match(/^\[?Q\.?\s*0*(\d{1,3})\]?(?:\s*[:.)\-–—]\s*|\s+|$)(.*)$/i) ??
+          line.match(/^Question\s+(?:No\.?\s*)?0*(\d{1,3})(?:\s*[:.)\-–—]\s*|\s+|$)(.*)$/i);
+        if (m) {
+          const n = Number(m[1]);
+          if (n >= 1 && n <= 150) {
+            activeQ = n;
+            const rem = (m[2] ?? "").trim();
+            solMap.set(n, rem ? [rem] : []);
+            continue;
+          }
+        }
+        if (activeQ !== null) {
+          solMap.get(activeQ)?.push(line);
+        }
+      }
+
+      let matchedCount = 0;
+      if (solMap.size > 0) {
+        setQuestions((prev) =>
+          prev.map((q) => {
+            const solLines = solMap.get(q.question_number);
+            if (!solLines || solLines.length === 0) return q;
+            matchedCount += 1;
+            return {
+              ...q,
+              solution_text: solLines.join("\n").trim(),
+            };
+          })
+        );
+      }
+
+      setSuccessMsg(
+        `Uploaded Solution PDF "${file.name}" (${rep.page_count} page(s)) and mapped ${matchedCount} detailed solution(s).`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Solution PDF upload failed."
+      );
+    } finally {
+      setUploadingSolutionPdf(false);
+      e.target.value = "";
+    }
+  }
 
   async function handleBulkDiagramUpload(
     e: React.ChangeEvent<HTMLInputElement>
@@ -2256,10 +2348,30 @@ export function ExamCreationWizard({
           <CardHeader>
             <CardTitle>Step 5 — Detailed Solutions (Optional)</CardTitle>
             <CardDescription>
-              Author step-by-step LaTeX explanations or upload a solution PDF. Questions without explanations honestly state that no detailed solution was uploaded.
+              Upload a Solution PDF (auto-maps Q001–Q075 solutions and stores the PDF in Supabase Storage) or author step-by-step LaTeX explanations below.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            <div className="flex flex-wrap items-center gap-3 p-3.5 rounded-xl border border-border bg-elevated/40">
+              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-accent text-accent-foreground text-xs font-medium cursor-pointer hover:bg-accent-hover">
+                <Upload className="h-3.5 w-3.5" />
+                {uploadingSolutionPdf
+                  ? "Uploading & Extracting Solutions…"
+                  : "Upload Solution PDF"}
+                <input
+                  type="file"
+                  accept="application/pdf"
+                  disabled={uploadingSolutionPdf}
+                  onChange={handleSolutionPdfUpload}
+                  className="hidden"
+                />
+              </label>
+              <span className="text-xs text-secondary">
+                {questions.filter((q) => Boolean(q.solution_text.trim())).length} /{" "}
+                {questions.length} questions have detailed solutions
+              </span>
+            </div>
+
             {questions.length === 0 ? (
               <p className="text-xs text-secondary">Add questions first.</p>
             ) : (
